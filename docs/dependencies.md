@@ -1,0 +1,23 @@
+# Dependency decisions
+
+Versions and licenses below come from the resolved local package manifests.
+Cargo.lock records checksums. The initial macOS metadata scan found permissive
+expressions. Full target-specific notices, advisory and license review remain
+release gates. Keep parser probes out of normal dependencies.
+
+| Package | License | Decision and observation |
+|---|---|---|
+| clap 4.6.10 | MIT OR Apache-2.0 | CLI derive |
+| smtp-proto 0.2.5 | MIT OR Apache-2.0 | Request::parse consumes one command. Recheck strict framing and extension policy before M2. Limited upstream usage docs. |
+| imap-codec and imap-types 1.0.0 | MIT OR Apache-2.0 | CommandCodec signals LiteralFound and leaves the next command intact. Reassess stable vs 2.x prereleases at M4. Bound payloads separately. |
+| mail-send 0.7.0 | MIT OR Apache-2.0 | rcpt_to exposes negative replies. data combines writes and final read and adds CRLF before the terminator even for CRLF-terminated bytes. Reject this helper for raw handoff. |
+| lettre 0.11.26 | MIT | Source review only. SmtpConnection::send aggregates partial acceptance. message_iter combines terminator and read. Evaluate a small explicit client for M3. |
+| rusqlite 0.44.0 | MIT | Bundled SQLite, chunk rows and online backup. [Active release history](https://github.com/rusqlite/rusqlite/releases). |
+| rustls 0.23.49 | Apache-2.0 OR ISC OR MIT | Explicit AWS-LC, lab only. Monitor [upstream security releases](https://github.com/rustls/rustls/releases). |
+| rcgen 0.14.12 | MIT OR Apache-2.0 | Ephemeral test certificates only |
+| tokio 1.54.2 | MIT | Duplex test peer |
+| tempfile 3.27.0 | MIT OR Apache-2.0 | Disposable storage |
+
+Recheck maintenance and advisories before promoting any spike to runtime.
+No server sources were imported. Preserve attribution for redistributed
+packages including bundled native code.

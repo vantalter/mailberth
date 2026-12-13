@@ -1,0 +1,7 @@
+/target/
+/local/
+*.sqlite3*
+*.sock
+*.pem
+*.bundle
+.DS_Store

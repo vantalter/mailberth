@@ -79,7 +79,7 @@ fn cli_admin_and_backup_round_trip() {
         .write_all(&u32::MAX.to_be_bytes())
         .unwrap();
     let status: serde_json::Value = serde_json::from_str(&run(&["status", "--json"], 0)).unwrap();
-    assert_eq!(status["schema"], 2);
+    assert_eq!(status["schema"], 3);
     assert!(run(&["queue", "list"], 0).contains("\"jobs\""));
     run(&["domain", "add", "ONE.test", "--relay", "missing"], 2);
     run(&["domain", "add", "ONE.test", "--relay", "lab"], 0);

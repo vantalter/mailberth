@@ -1,13 +1,13 @@
 # minimaild
 
 Experimental Rust mail server for multiple domains on one small Linux host.
-Inbound SMTP, authenticated submission and relay delivery are opt-in.
-IMAP is planned for M4.
+Inbound SMTP, authenticated submission, relay delivery and experimental
+native IMAP over implicit TLS are opt-in.
 **Use synthetic test mail only. Keep this preview off the public internet.**
 
 Run `cargo run --locked -- --help`, `cargo test --locked` and
-`scripts/baseline.sh`. Install rustup, a C toolchain and CMake for the
-development builds. Use only synthetic .test addresses, disposable databases
+`scripts/baseline.sh`. Install rustup, a C toolchain and CMake for development.
+The independent IMAP test needs Python 3 with ssl and imaplib. Use only synthetic .test addresses, disposable databases
 and isolated fake peers. Never contact real mail services in automated tests.
 
 See [implementation status](docs/implementation-status.md),
@@ -31,7 +31,10 @@ target/debug/minimaild --config "$work/config.toml" check-config
 
 On a host that permits filesystem Unix sockets, run the admin service and
 provision accounts as described in [operations](docs/operations.md).
-The example leaves SMTP off. See the [inbound lab](docs/operations.md#inbound-smtp-lab)
-and [submission lab](docs/operations.md#submission-and-relay-lab) for setup. Run `cargo test --locked -- --include-ignored` on a host
-that permits Unix and loopback TCP binds for both listener tests. See the
+The example leaves all network listeners off. See the
+[inbound](docs/operations.md#inbound-smtp-lab),
+[submission](docs/operations.md#submission-and-relay-lab) and
+[IMAP](docs/operations.md#native-imap-lab) lab instructions.
+Run `cargo test --locked -- --include-ignored` on a host
+that permits Unix and loopback TCP binds for all three listener tests. See the
 [protocol matrix](docs/protocol-support.md) for current limitations.

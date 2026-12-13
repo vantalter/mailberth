@@ -206,14 +206,19 @@ pub fn doctor(
             eprintln!("Renew the TLS certificate soon");
         }
     }
-    if listeners && let Some(s) = &config.smtp {
+    if listeners {
         let mut addrs = Vec::new();
-        if let Some(i) = &s.inbound {
-            addrs.extend_from_slice(&i.listen);
+        if let Some(imap) = &config.imap {
+            addrs.extend_from_slice(&imap.listen);
         }
-        if let Some(sub) = &s.submission {
-            addrs.extend_from_slice(&sub.implicit_tls_listen);
-            addrs.extend_from_slice(&sub.starttls_listen);
+        if let Some(s) = &config.smtp {
+            if let Some(i) = &s.inbound {
+                addrs.extend_from_slice(&i.listen);
+            }
+            if let Some(sub) = &s.submission {
+                addrs.extend_from_slice(&sub.implicit_tls_listen);
+                addrs.extend_from_slice(&sub.starttls_listen);
+            }
         }
         for mut addr in addrs {
             if addr.ip().is_unspecified() {

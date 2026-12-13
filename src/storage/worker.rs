@@ -8,6 +8,7 @@ type Job = Box<dyn FnOnce(&mut Store) + Send>;
 
 #[derive(Default)]
 pub(crate) struct Metrics {
+    pub imap: AtomicUsize,
     pub inbound: AtomicUsize,
     pub submission: AtomicUsize,
     pub auth_failures: AtomicUsize,
@@ -17,22 +18,36 @@ pub(crate) struct Metrics {
     pub deferred: AtomicUsize,
 }
 #[derive(Clone)]
-pub(crate) struct Writer(mpsc::Sender<Job>, pub Arc<Metrics>);
+pub(crate) struct Writer(
+    mpsc::Sender<Job>,
+    pub Arc<Metrics>,
+    tokio::sync::watch::Receiver<u64>,
+);
 
 impl Writer {
     pub fn start(mut store: Store) -> Result<Self> {
+        let (changed, epochs) = tokio::sync::watch::channel(0);
         let metrics = store.metrics.clone();
         let (tx, mut rx) = mpsc::channel::<Job>(16);
         std::thread::Builder::new()
             .name("mail-sqlite".into())
             .spawn(move || {
                 while let Some(job) = rx.blocking_recv() {
+                    let previous = store.db.total_changes();
                     job(&mut store);
+                    // Wake only after the writer has committed or rolled back.
+                    // A wake is a hint. Sessions read the authoritative snapshot.
+                    if previous != store.db.total_changes() {
+                        changed.send_replace(store.db.total_changes());
+                    }
                 }
             })?;
-        Ok(Self(tx, metrics))
+        Ok(Self(tx, metrics, epochs))
     }
 
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.2.clone()
+    }
     pub fn enqueue<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,

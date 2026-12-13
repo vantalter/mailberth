@@ -66,6 +66,10 @@ impl Store {
                 (account, name, special, next_validity(&tx)?),
             )?;
         }
+        tx.execute(
+            "INSERT INTO subscriptions SELECT account_id,name FROM mailboxes WHERE account_id=?",
+            [account],
+        )?;
         tx.commit()?;
         Ok(())
     }

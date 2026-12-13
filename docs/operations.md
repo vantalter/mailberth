@@ -206,3 +206,48 @@ attempt. Manual retry expedites only deferred work within the same budget.
   No external failure message is generated. `accepted_by_relay` records
   the provider's synchronous acceptance. Later bounces and final delivery
   remain outside the server's knowledge.
+
+## Native IMAP lab
+
+Use a disposable copy of the M3 data and an isolated test hostname.
+Take and verify a backup before the first M4 start. Exclusive open applies
+schema v3, including subscriptions, mailbox counts, recent cursors and
+per-membership timezone offsets. The M3 executable cannot read schema v3.
+For rollback keep the M3 binary and pre-upgrade snapshot together.
+Preserve the upgraded database separately and reconcile later changes
+before any rollback. Existing mailboxes above 10,000 memberships need
+operator review before testing this preview.
+
+Enable the following sections in the private configuration. If the
+submission listener already has a TLS section, reuse it. The certificate
+must cover the configured hostname and use an isolated trusted lab CA.
+
+```toml
+[imap]
+listen = ["127.0.0.1:1993"]
+
+[tls]
+cert_file = "/etc/minimaild/tls/fullchain.pem"
+key_file = "/etc/minimaild/tls/privkey.pem"
+```
+
+Use port 993 for the standard implicit TLS service and a higher port
+such as 1993 for an unprivileged lab process. Keep cleartext port 143
+closed. Provision the account with the private CLI, run
+`minimail_local doctor`, then `minimail_local serve`. From a second
+terminal with the same configuration, check `doctor --listeners` and
+`status --json`. The live session count is under `sessions.imap`.
+Local listener checks only establish TCP reachability.
+
+Connect using the configured hostname, TLS from connection start, the
+primary account address and its password. Use synthetic messages.
+Check folder discovery and copy a message to Sent with a client APPEND.
+Use a second client to verify flag changes, delete, expunge and reconnect.
+If a session receives BYE after credential revocation, selection loss or
+a failed IDLE refresh, reconnect and compare UIDVALIDITY before using
+cached UIDs. A changed UIDVALIDITY requires a fresh mailbox sync.
+
+Run `cargo test --locked --lib imap::` for isolated protocol tests and
+`scripts/imap-baseline.sh` for the release test process baseline.
+Use the [client verification checklist](imap.md#client-evidence) before
+making any interoperability claims.

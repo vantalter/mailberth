@@ -21,14 +21,14 @@ const B: &[u8] = b"RCPT TO:<b@one.test>\r\n";
 const DATA: &[u8] = b"DATA\r\n";
 const MSG: &[u8] = b"From: postmaster@remote.test\r\nSubject: test\r\n\r\nhi\r\n.\r\n";
 
-struct Lab {
-    server: Arc<Server>,
-    db: Connection,
+pub(crate) struct Lab {
+    pub(crate) server: Arc<Server>,
+    pub(crate) db: Connection,
     _dir: tempfile::TempDir,
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::in_dir(tempfile::tempdir().unwrap())
     }
     fn in_dir(dir: tempfile::TempDir) -> Self {
@@ -69,7 +69,7 @@ impl Lab {
     fn settings(&mut self) -> &mut Server {
         Arc::get_mut(&mut self.server).unwrap()
     }
-    fn enable_tls(&mut self) -> TlsConnector {
+    pub(crate) fn enable_tls(&mut self) -> TlsConnector {
         let server = self.settings();
         let cfg = &mut server.config;
         let pair = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();

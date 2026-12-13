@@ -1,11 +1,11 @@
-//! Separate inbound and authenticated submission listeners.
+//! Shared transport limits for inbound SMTP, submission and IMAPS.
 mod auth;
 pub(crate) mod codec;
 mod data;
 pub(crate) mod session;
-mod submission;
+pub(crate) mod submission;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod tls;
 
 use crate::{
@@ -21,25 +21,26 @@ use std::{
 };
 use tokio::{net::TcpListener, runtime::Runtime, sync::Semaphore};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Mode {
+    Imap,
     Inbound,
     Implicit,
     StartTls,
 }
 
-struct Server {
-    config: Config,
+pub(crate) struct Server {
+    pub(crate) config: Config,
     hostname: String,
-    tls: Option<tokio_rustls::TlsAcceptor>,
+    pub(crate) tls: Option<tokio_rustls::TlsAcceptor>,
     verifier: Option<mail_auth::MessageAuthenticator>,
-    writer: Writer,
-    heavy: Arc<Semaphore>,
-    clients: Mutex<HashMap<(IpAddr, bool), usize>>,
+    pub(crate) writer: Writer,
+    pub(crate) heavy: Arc<Semaphore>,
+    clients: Mutex<HashMap<(IpAddr, Mode), usize>>,
     auth: submission::Throttle,
 }
 
-struct Slot(Arc<Server>, (IpAddr, bool));
+struct Slot(Arc<Server>, (IpAddr, Mode));
 impl Drop for Slot {
     fn drop(&mut self) {
         self.0
@@ -57,8 +58,10 @@ impl Drop for Slot {
 }
 
 impl Server {
-    fn track(&self, inbound: bool) -> &std::sync::atomic::AtomicUsize {
-        if inbound {
+    fn track(&self, protocol: Mode) -> &std::sync::atomic::AtomicUsize {
+        if protocol == Mode::Imap {
+            &self.writer.1.imap
+        } else if protocol == Mode::Inbound {
             &self.writer.1.inbound
         } else {
             &self.writer.1.submission
@@ -67,8 +70,14 @@ impl Server {
     fn reserve(self: &Arc<Self>, ip: IpAddr, mode: Mode) -> Option<Slot> {
         let mut clients = self.clients.lock().ok()?;
         let limits = &self.config.limits;
-        let inbound = mode == Mode::Inbound;
-        let cap = if inbound {
+        let protocol = if mode == Mode::StartTls {
+            Mode::Implicit
+        } else {
+            mode
+        };
+        let cap = if protocol == Mode::Imap {
+            limits.max_imap_connections
+        } else if protocol == Mode::Inbound {
             limits.max_inbound_connections
         } else {
             limits.max_submission_connections
@@ -76,7 +85,7 @@ impl Server {
         if clients.values().sum::<usize>() >= limits.max_connections_total
             || clients
                 .iter()
-                .filter(|((_, kind), _)| *kind == inbound)
+                .filter(|((_, kind), _)| *kind == protocol)
                 .map(|(_, n)| n)
                 .sum::<usize>()
                 >= cap
@@ -89,10 +98,10 @@ impl Server {
         {
             return None;
         }
-        *clients.entry((ip, inbound)).or_default() += 1;
-        self.track(inbound)
+        *clients.entry((ip, protocol)).or_default() += 1;
+        self.track(protocol)
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(Slot(self.clone(), (ip, inbound)))
+        Some(Slot(self.clone(), (ip, protocol)))
     }
     async fn listen(self: Arc<Self>, listener: TcpListener, mode: Mode) {
         loop {
@@ -103,12 +112,16 @@ impl Server {
             };
             let ip = peer.ip().to_canonical();
             let Some(slot) = self.reserve(ip, mode) else {
-                if mode != Mode::Implicit {
+                if !matches!(mode, Mode::Implicit | Mode::Imap) {
                     let _ = socket.try_write(b"421 4.3.2 Too many connections\r\n");
                 }
                 continue;
             };
             tokio::spawn(async move {
+                if mode == Mode::Imap {
+                    let _ = crate::imap::serve(&slot.0, ip, socket).await;
+                    return;
+                }
                 let _ = session::serve(&slot.0, ip, socket, mode).await;
             });
         }
@@ -142,6 +155,9 @@ pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
             bind(&sub.implicit_tls_listen, Mode::Implicit)?;
             bind(&sub.starttls_listen, Mode::StartTls)?;
         }
+    }
+    if let Some(imap) = &config.imap {
+        bind(&imap.listen, Mode::Imap)?;
     }
     runtime.spawn(crate::relay::worker(
         writer.clone(),

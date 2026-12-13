@@ -109,19 +109,8 @@ impl Store {
             return Err(Error::Invalid("message size"));
         }
         self.config.space(2 * size + 1024 * 1024)?;
-        let mut buf = vec![0u8; CHUNK_BYTES];
-        let mut sha = Sha256::new();
-        sha.update(&prefix);
-        body.rewind()?;
-        loop {
-            let n = body.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            sha.update(&buf[..n]);
-        }
-        body.rewind()?;
-        let mut stage = prefix.as_slice().chain(body);
+        let hash = staged_hash(&prefix, &mut body)?;
+        let stage = prefix.as_slice().chain(body);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -138,21 +127,7 @@ impl Store {
                 return Err(Error::Quota);
             }
         }
-        let chunks = size.div_ceil(CHUNK_BYTES as u64);
-        let (message_id, date): (i64, i64) = tx.query_row(
-            "INSERT INTO messages(wire_len,chunk_count,sha256,created_at)
-            VALUES(?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER)) RETURNING id,created_at",
-            (size as i64, chunks as i64, sha.finalize().as_slice()),
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let mut remaining = size;
-        for n in 0..chunks {
-            let len = remaining.min(CHUNK_BYTES as u64) as usize;
-            stage.read_exact(&mut buf[..len])?;
-            tx.prepare_cached("INSERT INTO message_chunks VALUES(?,?,?)")?
-                .execute((message_id, n as i64, &buf[..len]))?;
-            remaining -= len as u64;
-        }
+        let (message_id, date) = insert_message(&tx, stage, size, &hash)?;
         for mailbox in targets.values() {
             membership(&tx, *mailbox, message_id, date)?;
         }
@@ -178,7 +153,59 @@ impl Store {
     }
 }
 
+pub(super) fn staged_hash(prefix: &[u8], body: &mut std::fs::File) -> Result<[u8; 32]> {
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    let mut sha = Sha256::new();
+    sha.update(prefix);
+    body.rewind()?;
+    loop {
+        let n = body.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    body.rewind()?;
+
+    Ok(sha.finalize().into())
+}
+pub(super) fn insert_message(
+    tx: &Connection,
+    mut stage: impl Read,
+    size: u64,
+    hash: &[u8; 32],
+) -> Result<(i64, i64)> {
+    let mut buf = vec![0; CHUNK_BYTES];
+    let chunks = size.div_ceil(CHUNK_BYTES as u64);
+    let (message_id, date): (i64, i64) = tx.query_row(
+        "INSERT INTO messages(wire_len,chunk_count,sha256,created_at)
+            VALUES(?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER)) RETURNING id,created_at",
+        (size as i64, chunks as i64, hash.as_slice()),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut remaining = size;
+    for n in 0..chunks {
+        let len = remaining.min(CHUNK_BYTES as u64) as usize;
+        stage.read_exact(&mut buf[..len])?;
+        tx.prepare_cached("INSERT INTO message_chunks VALUES(?,?,?)")?
+            .execute((message_id, n as i64, &buf[..len]))?;
+        remaining -= len as u64;
+    }
+
+    Ok((message_id, date))
+}
+pub(super) fn room(tx: &Connection, mailbox: i64) -> Result<()> {
+    if tx
+        .prepare_cached("SELECT 1 FROM mailbox_counts WHERE mailbox_id=? AND members>=10000")?
+        .exists([mailbox])?
+    {
+        return Err(Error::Quota);
+    }
+    Ok(())
+}
+
 pub(super) fn membership(tx: &Connection, mailbox: i64, message_id: i64, date: i64) -> Result<i64> {
+    room(tx, mailbox)?;
     let (uid, version): (i64, i64) = tx
         .query_row(
             "UPDATE mailboxes SET uidnext=uidnext+1,change_version=change_version+1

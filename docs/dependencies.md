@@ -9,7 +9,7 @@ release gates. Keep parser probes out of normal dependencies.
 |---|---|---|
 | clap 4.6.10 | MIT OR Apache-2.0 | CLI derive |
 | smtp-proto 0.2.5 | MIT OR Apache-2.0 | Request::parse consumes one command. Recheck strict framing and extension policy before M2. Limited upstream usage docs. |
-| imap-codec and imap-types 1.0.0 | MIT OR Apache-2.0 | CommandCodec signals LiteralFound and leaves the next command intact. Reassess stable vs 2.x prereleases at M4. Bound payloads separately. |
+| imap-codec and imap-types 1.0.0 | MIT OR Apache-2.0 | CommandCodec signals LiteralFound and leaves the next command intact. M4 uses the stable parser with separate literal limits. |
 | mail-send 0.7.0 | MIT OR Apache-2.0 | rcpt_to exposes negative replies. data combines writes and final read and adds CRLF before the terminator even for CRLF-terminated bytes. Reject this helper for raw handoff. |
 | lettre 0.11.26 | MIT | Source review only. SmtpConnection::send aggregates partial acceptance. message_iter combines terminator and read. Evaluate a small explicit client for M3. |
 | rusqlite 0.44.0 | MIT | Bundled SQLite, chunk rows and online backup. [Active release history](https://github.com/rusqlite/rusqlite/releases). |
@@ -55,3 +55,13 @@ remains test-only. Direct dependencies from the local locked manifests
 include base64 0.22.1 (MIT OR Apache-2.0) for SMTP AUTH, mail-parser 1.0.4
 (Apache-2.0 OR MIT) for mailbox cross-checks and webpki-roots 1.0.12
 (CDLA-Permissive-2.0) for the default relay trust store.
+
+## M4 native IMAP
+
+The runtime now uses the locked imap-codec 1.0.0 with default quirks off.
+Its typed command tree supplies the rev1 grammar and bounded recursive
+SEARCH parsing. Small adapters handle NAMESPACE and UID EXPUNGE.
+The server owns TLS, command deadlines, literal admission, mailbox
+semantics and response serialization. mail-parser 1.0.4 supplies parsed
+address fields, MIME children and raw octet slices. Rust and Python
+standard library clients exercise the same TLS entry point.

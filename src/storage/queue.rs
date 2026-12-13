@@ -256,7 +256,8 @@ impl Store {
             FROM local_notices n JOIN queue_recipients q ON q.id=n.recipient_id JOIN submissions s ON s.id=q.submission_id
             JOIN accounts a ON a.id=s.account_id JOIN account_usage u ON u.account_id=a.id
             JOIN mailboxes m ON m.account_id=a.id AND m.name_key='INBOX'
-            WHERE n.delivered_at IS NULL AND a.enabled=1 AND u.logical_bytes-a.quota_bytes<=61440 ORDER BY n.created_at LIMIT 8")?
+            WHERE n.delivered_at IS NULL AND a.enabled=1 AND u.logical_bytes-a.quota_bytes<=61440
+            AND m.uidnext<4294967295 AND NOT EXISTS(SELECT 1 FROM mailbox_counts c WHERE c.mailbox_id=m.id AND c.members>=10000) ORDER BY n.created_at LIMIT 8")?
             .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,i64>(7)?,r.get::<_,i64>(8)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let host = crate::config::domain(&self.config.server.hostname)?;
@@ -277,6 +278,9 @@ impl Store {
             );
             if data.len() > 4096 {
                 return Err(Error::Integrity);
+            }
+            if super::delivery::room(&self.db, mailbox).is_err() {
+                continue;
             }
             let tx = self.db.transaction()?;
             tx.execute("UPDATE account_usage SET logical_bytes=logical_bytes+?,message_count=message_count+1 WHERE account_id=?",(data.len() as i64,account))?;
@@ -443,7 +447,7 @@ impl Store {
             .map(|d| d.as_secs());
         let report = json!({"version":1,"daemon":env!("CARGO_PKG_VERSION"),"schema":super::MIGRATIONS.len(),"uptime_seconds":self.started.elapsed().as_secs(),
           "free_bytes":fs.f_bavail.saturating_mul(fs.f_frsize),"wal_bytes":wal,"queue":states,"oldest_seconds":oldest.max(0)/1000,"pending_notices":pending,"relays":relays,
-          "sessions":{"inbound":m.inbound.load(Relaxed),"submission":m.submission.load(Relaxed)},"active_messages":m.active.load(Relaxed),"auth_failures":m.auth_failures.load(Relaxed),
+          "sessions":{"imap":m.imap.load(Relaxed),"inbound":m.inbound.load(Relaxed),"submission":m.submission.load(Relaxed)},"active_messages":m.active.load(Relaxed),"auth_failures":m.auth_failures.load(Relaxed),
           "inbound_data":{"accepted":m.accepted.load(Relaxed),"rejected":m.rejected.load(Relaxed),"deferred":m.deferred.load(Relaxed)},
           "rss_bytes":memory,"last_backup_at":backup,"certificate_expires_at":crate::smtp::tls::expiration(&self.config).ok().flatten()});
         Ok(format!("{report}\n"))

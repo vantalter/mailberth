@@ -11,12 +11,18 @@ use std::{
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub imap: Option<Imap>,
     pub smtp: Option<Smtp>,
     pub tls: Option<Tls>,
     pub server: Server,
     pub storage: Storage,
     pub limits: Limits,
     pub relay: BTreeMap<String, Relay>,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Imap {
+    pub listen: Vec<std::net::SocketAddr>,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +72,10 @@ pub struct Storage {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[serde(default = "imap_connections")]
+    pub max_imap_connections: usize,
+    #[serde(default = "imap_command")]
+    pub max_imap_command_bytes: usize,
     #[serde(default = "total_limit")]
     pub max_connections_total: usize,
     #[serde(default = "ip_limit")]
@@ -104,6 +114,12 @@ pub struct Relay {
     pub max_recipients_per_day: i64,
 }
 
+fn imap_connections() -> usize {
+    28
+}
+fn imap_command() -> usize {
+    65536
+}
 fn one() -> usize {
     1
 }
@@ -248,27 +264,45 @@ impl Config {
                 binds.extend(&sub.implicit_tls_listen);
                 binds.extend(&sub.starttls_listen);
             }
-            if binds.is_empty()
-                || binds.len() > 8
-                || binds.iter().enumerate().any(|(i, a)| {
-                    a.port() == 0
-                        || binds[..i].iter().any(|b| {
-                            a.port() == b.port()
-                                && (a.ip() == b.ip()
-                                    || a.ip().is_unspecified()
-                                    || b.ip().is_unspecified())
-                        })
-                })
-            {
-                return Err(Error::Invalid("invalid or conflicting SMTP listeners"));
+            if binds.is_empty() {
+                return Err(Error::Invalid("empty SMTP listeners"));
             }
+        }
+        if let Some(imap) = &self.imap {
+            if imap.listen.is_empty()
+                || imap
+                    .listen
+                    .iter()
+                    .any(|a| matches!(a.port(), 25 | 143 | 465 | 587))
+            {
+                return Err(Error::Invalid(
+                    "IMAP requires separate implicit TLS listeners",
+                ));
+            }
+            tls = true;
+            binds.extend(&imap.listen);
+        }
+        if binds.len() > 8
+            || binds.iter().enumerate().any(|(i, a)| {
+                a.port() == 0
+                    || binds[..i].iter().any(|b| {
+                        a.port() == b.port()
+                            && (a.ip() == b.ip()
+                                || a.ip().is_unspecified()
+                                || b.ip().is_unspecified())
+                    })
+            })
+        {
+            return Err(Error::Invalid("invalid or conflicting SMTP listeners"));
         }
         if tls != self.tls.is_some() {
             return Err(Error::Invalid(
-                "configure TLS files for STARTTLS or submission",
+                "configure TLS files for encrypted listeners",
             ));
         }
-        if !(1..=48).contains(&self.limits.max_connections_total)
+        if !(1..=48).contains(&self.limits.max_imap_connections)
+            || !(1024..=65536).contains(&self.limits.max_imap_command_bytes)
+            || !(1..=48).contains(&self.limits.max_connections_total)
             || !(1..=48).contains(&self.limits.max_submission_connections)
             || !(1..=100000).contains(&self.limits.max_sender_recipients_per_minute)
             || !(1..=100000).contains(&self.storage.max_queue_recipients)

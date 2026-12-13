@@ -58,3 +58,21 @@ accepted upstream. Hold it for manual review. Restoring a snapshot also
 rolls back provider counters and state. Reconcile usage and prior sends
 before releasing work. The authorization generation invalidates sessions
 on the next command and blocks a submission during a concurrent reset.
+
+## M4 IMAP
+
+The IMAP socket starts with TLS and shares the SMTP login throttle,
+connection limits and password verifier. Recheck account generation
+and ownership at the writer. A selected mailbox is identified by owner,
+database ID and UIDVALIDITY. Session sequence numbers resolve against the
+client's ordered UID snapshot. A deleted membership cannot redirect a
+stale command to its successor. Other sessions reconcile against committed
+snapshots following a writer notification. Losing a selected mailbox or
+authorization closes the affected session on refresh.
+
+Treat mailbox names, literals, MIME metadata and search expressions as
+untrusted. Modified UTF-7 names stay in SQLite. APPEND can import historical
+sender headers without granting any right to send as those addresses.
+Reject unsupported non-synchronizing literal framing and close the stream.
+Keep credentials and message bytes out of transcripts shared outside
+the lab. Parser fuzzing and resource exhaustion testing remain open.

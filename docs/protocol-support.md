@@ -1,7 +1,7 @@
 # Protocol support
 
-M3 supports opt-in inbound SMTP and separate authenticated submission
-listeners in an isolated lab. IMAP remains unavailable.
+M4 adds an experimental native IMAP listener to the isolated SMTP lab.
+See the [IMAP test matrix](imap.md) for scope and client evidence.
 
 ## Inbound SMTP
 
@@ -31,10 +31,6 @@ The implementation follows [SMTP framing](https://www.rfc-editor.org/rfc/rfc5321
 The listener test requires a loopback bind. CI includes it with the private
 admin listener test.
 
-M4 should exercise exact transcripts, Python imaplib, independent
-[Dovecot ImapTest](https://github.com/dovecot/imaptest) in a separate lab,
-Thunderbird and actual macOS/iOS. Record versions and extension results.
-
 ## M3 submission and upstream SMTP
 
 The submission listeners follow [RFC 6409](https://www.rfc-editor.org/rfc/rfc6409),
@@ -55,7 +51,7 @@ are generated. All Bcc fields and folds, Return-Path and untrusted
 Authentication-Results are removed. Routing uses only the envelope.
 The same sanitized bytes are stored for local and remote destinations.
 Clients manage their own Sent copies independently of SMTP acceptance.
-A future IMAP APPEND can fail separately.
+An IMAP APPEND can fail separately.
 
 The relay client requires verified TLS, a post-upgrade EHLO and PLAIN or
 LOGIN. Eight-bit submissions require upstream 8BITMIME. Payloads stream

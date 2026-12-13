@@ -504,7 +504,7 @@ fn v1_upgrades_once_on_exclusive_open() {
     );
     for _ in 0..2 {
         let s = Store::open(cfg.clone()).unwrap();
-        assert_eq!(schema(&s.db).unwrap(), 2);
+        assert_eq!(schema(&s.db).unwrap(), 3);
     }
 }
 
@@ -550,4 +550,93 @@ fn kill_during_relay_handoff() {
         );
         assert_eq!(number(&s.db, "SELECT count(*) FROM mailbox_messages"), 1);
     }
+}
+
+#[test]
+fn v2_mailbox_memberships_and_subscriptions_survive_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    config.paths(true).unwrap();
+    let file = tempfile::NamedTempFile::new_in(&config.server.data_dir).unwrap();
+    let db = connect(file.path(), true).unwrap();
+    for (index, sql) in MIGRATIONS[..2].iter().enumerate() {
+        db.execute_batch(sql).unwrap();
+        db.execute(
+            "INSERT INTO schema_migrations VALUES(?,?,0)",
+            (index as i64 + 1, Sha256::digest(sql.as_bytes()).as_slice()),
+        )
+        .unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO domains VALUES(1,'one.test','lab',1,50000,0);
+      INSERT INTO accounts VALUES(1,1,'a@one.test','unused',1,50000,1,0,0);
+      INSERT INTO identities VALUES(1,1,1,'a@one.test',1,1,1);
+      INSERT INTO account_usage VALUES(1,0,0);
+      UPDATE uid_counter SET high=25;
+      INSERT INTO mailboxes VALUES(1,1,'INBOX','INBOX',NULL,1,25,8,1);",
+    )
+    .unwrap();
+    let size = MESSAGE.len() as i64;
+    db.execute(
+        "UPDATE account_usage SET logical_bytes=?,message_count=1",
+        [size],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO messages VALUES(1,?,1,?,0)",
+        (size, Sha256::digest(MESSAGE).as_slice()),
+    )
+    .unwrap();
+    db.execute("INSERT INTO message_chunks VALUES(1,0,?)", [MESSAGE])
+        .unwrap();
+    db.execute("INSERT INTO mailbox_messages VALUES(1,7,1,0,1,'',1)", [])
+        .unwrap();
+    drop(db);
+    file.persist(config.database()).unwrap();
+    let mut s = Store::open(config.clone()).unwrap();
+    assert_eq!(schema(&s.db).unwrap(), 3);
+    let snap = s.select_imap((1, 1), "INBOX", true).unwrap();
+    assert_eq!(
+        (snap.key.validity, snap.next, snap.entries[0].uid),
+        (25, 8, 7)
+    );
+    assert_eq!(s.imap_bytes((1, 1), snap.key, 7).unwrap(), MESSAGE);
+    assert!(s.folders((1, 1)).unwrap()[0].subscribed);
+    assert_eq!(number(&s.db, "SELECT members FROM mailbox_counts"), 1);
+    assert!(!s.select_imap((1, 1), "INBOX", true).unwrap().entries[0].recent);
+}
+
+#[test]
+fn imap_expunge_respects_live_relay_reference() {
+    let (_dir, mut s) = setup();
+    enable_relay(&mut s);
+    submit(&mut s, true).unwrap();
+    let auth = s.authenticate(B, "synthetic").unwrap().unwrap();
+    let k = s.select_imap(auth, "INBOX", true).unwrap().key;
+    s.flags_imap(
+        auth,
+        k,
+        vec![1],
+        imap::Flags {
+            bits: imap::DELETED,
+            words: String::new(),
+        },
+        1,
+    )
+    .unwrap();
+    s.expunge_imap(auth, k, None).unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 1);
+    assert_eq!(
+        number(&s.db, "SELECT sum(logical_bytes) FROM account_usage"),
+        0
+    );
+    let job = s.claim(queue::now()).unwrap().unwrap();
+    assert_eq!(s.chunk(job.message, 0).unwrap(), MESSAGE);
+    s.outcome(&job.token, Some(1), "rcpt", Some(250), None, None)
+        .unwrap();
+    s.barrier(&job.token, 1).unwrap();
+    s.outcome(&job.token, None, "final", Some(250), None, None)
+        .unwrap();
+    s.maintain(queue::now()).unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 0);
 }

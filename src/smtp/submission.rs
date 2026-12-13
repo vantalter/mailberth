@@ -77,11 +77,27 @@ pub(super) async fn authenticate(
     let Some((user, secret)) = credentials(io, arg).await? else {
         return Ok("501 5.5.2 Invalid authentication response");
     };
+    match verify(server, peer, user, secret).await {
+        Ok(Some(auth)) => {
+            *session = Some(auth);
+            Ok("235 2.7.0 Authenticated")
+        }
+        Ok(None) => Ok("535 5.7.8 Authentication failed"),
+        Err(_) => Ok("454 4.7.0 Authentication temporarily unavailable"),
+    }
+}
+
+pub(crate) async fn verify(
+    server: &Server,
+    peer: IpAddr,
+    user: Secret,
+    secret: Secret,
+) -> Result<Option<(i64, i64)>> {
     let keys = [peer.to_string(), address(&user).unwrap_or_default()];
-    let busy = "454 4.7.0 Authentication temporarily unavailable";
+
     {
         let Ok(mut failures) = server.auth.failures.lock() else {
-            return Ok(busy);
+            return Err(Error::Busy);
         };
         failures.retain(|_, (last, _)| last.elapsed() < Duration::from_secs(600));
         if keys.iter().any(|k| {
@@ -89,11 +105,11 @@ pub(super) async fn authenticate(
                 .get(k)
                 .is_some_and(|(when, n)| when.elapsed() < Duration::from_millis(250 << (*n).min(7)))
         }) {
-            return Ok(busy);
+            return Err(Error::Busy);
         }
     }
     let Ok(permit) = server.auth.hashing.clone().try_lock_owned() else {
-        return Ok(busy);
+        return Err(Error::Busy);
     };
     let check = server.writer.run(move |s| {
         let _guard = permit;
@@ -101,11 +117,10 @@ pub(super) async fn authenticate(
     });
     match tokio::time::timeout(Duration::from_secs(10), check).await {
         Ok(Ok(Some(auth))) => {
-            *session = Some(auth);
             if let Ok(mut f) = server.auth.failures.lock() {
                 f.remove(&keys[1]);
             }
-            Ok("235 2.7.0 Authenticated")
+            Ok(Some(auth))
         }
         Ok(Ok(None)) => {
             if let Ok(mut f) = server.auth.failures.lock() {
@@ -119,9 +134,9 @@ pub(super) async fn authenticate(
                     }
                 }
             }
-            Ok("535 5.7.8 Authentication failed")
+            Ok(None)
         }
-        _ => Ok(busy),
+        _ => Err(Error::Busy),
     }
 }
 

@@ -70,3 +70,43 @@ Metadata retention defaults to 30 days after completion. Pending notices
 hold the payload until safe, with 64 KiB of extra space per account for
 notice delivery. The worker reads 64 KiB chunks and bounds reply lines
 to 512 bytes with at most 64 lines per reply. VPS load testing remains open.
+
+## M4 IMAP preview
+
+The default limit is 28 IMAP sessions inside the shared 48-connection
+and 8-per-IP limits. The authenticated command and IDLE inactivity
+timeout is 30 minutes. Unauthenticated commands have a 120-second
+deadline. Command framing defaults to 64 KiB, with a separate ten-minute
+APPEND transfer deadline. The maximum APPEND literal uses the configured
+raw message limit. APPEND preflights the target, quota and disk space and
+streams the literal through a 64 KiB buffer to private staging.
+
+The preview caps each account at 1,024 mailbox names and 1,024
+subscriptions. Each selected view holds up to 10,000 entries ordered by UID.
+A membership can store 16 keywords within 256 bytes. The same mailbox
+limit applies to SMTP arrival, APPEND, COPY, MOVE and local notices.
+If a folder fills, make room by expunging unwanted messages. Pending
+notices remain visible through status.
+
+Message FETCH, SEARCH and APPEND share the existing heavy-operation
+semaphore with SMTP. FETCH reads one immutable message at a time from
+ordered chunks and verifies its digest before writing a literal. The
+buffer remains valid across concurrent expunges. SEARCH evaluates
+metadata locally and limits a content scan to 256 MiB weighted by query
+complexity. MIME parsing is limited to 512 parts, depth 16 and four
+encoded nesting levels. Large header blocks or excessive field-like
+lines can cause metadata processing to return NO. Raw BODY[] remains
+available without MIME parsing.
+
+Run `scripts/imap-baseline.sh` with Python 3 and the locked toolchain.
+One release test run on Darwin 27.2.0 arm64 with rustc 1.100.1 follows.
+
+| Isolated TLS workload | Peak RSS | Elapsed |
+|---|---:|---:|
+| Two sessions, IDLE, flags, UID MOVE and expunge | 33.92 MiB | 0.533 s |
+| Python imaplib, 144 KB APPEND and verified FETCH | 33.72 MiB | 0.434 s |
+
+The harness measures the Rust test process with wait4, including fixture
+setup, temporary storage, password hashing and TLS. These short lab runs
+leave sustained 10k-mailbox, maximum-message, slow-client and VPS load
+measurements open.

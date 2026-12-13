@@ -50,7 +50,10 @@ fn digest(path: &Path) -> Result<String> {
 }
 
 fn verify_content(db: &Connection) -> Result<()> {
-    schema(db)?;
+    if schema(db)? >=3 && db.prepare("SELECT 1 FROM mailboxes m LEFT JOIN mailbox_counts c ON m.id=c.mailbox_id
+        WHERE coalesce(c.members,0)<>(SELECT count(*) FROM mailbox_messages mm WHERE mm.mailbox_id=m.id)")?.exists([])?{
+        return Err(Error::Integrity);
+    }
     let ok: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
     if ok != "ok" {
         return Err(Error::Integrity);

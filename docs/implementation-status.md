@@ -89,4 +89,28 @@ permission errors when explicitly run. CI must still exercise those binds.
 Connected Unix socket pairs exercised the TLS protocols here. No real
 provider login, live mail, public DNS validation, native Linux run or
 remote CI. Real client interoperability and load testing remain open.
-The next milestone is M4 native IMAP. Public release gates remain open.
+Public release gates remain open.
+
+## M4 native IMAP — experimental preview, client gates open
+
+Opt-in implicit TLS, shared authentication, typed IMAP commands,
+synchronizing APPEND, hierarchy and subscriptions, UID-based selected
+views, FETCH, SEARCH, flags, COPY, MOVE, expunge and IDLE are in place.
+See the [protocol and client matrix](imap.md), [lab setup](operations.md#native-imap-lab),
+[snapshot design](adr/0007-imap-snapshots.md) and [memory baseline](resource-budget.md#m4-imap-preview).
+
+The locked default suite passed 50 tests on macOS arm64. Three listener
+tests remain excluded from that run. The IMAPS loopback test was also
+run explicitly and hit a sandbox bind permission error. Connected Unix
+socket pairs exercised verified TLS, including two simultaneous clients
+and Python imaplib. A populated M3 upgrade preserved UIDVALIDITY, UIDs,
+raw content and subscriptions. A failed second membership insert rolled
+back COPY and MOVE. Expunging a shared message preserved its active relay
+reference. Formatting, strict all-target Clippy and an x86_64 Linux musl
+cross-build passed.
+
+Apple Mail on macOS and iOS, Thunderbird, independent conformance testing,
+real TCP listener validation, native Linux runs and sustained load remain
+unverified. No live mail or public DNS changes. Keep the listener disabled
+outside isolated tests. M5 production work remains gated by client evidence
+and the [release checklist](release-gates.md).

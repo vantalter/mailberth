@@ -1,4 +1,5 @@
 mod accounts;
+pub(crate) mod imap;
 pub(crate) mod queue;
 pub(crate) use delivery::Submission;
 mod worker;
@@ -18,9 +19,10 @@ use std::{
     time::Duration,
 };
 
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../../migrations/001-core.sql"),
     include_str!("../../migrations/002-relay.sql"),
+    include_str!("../../migrations/003-imap.sql"),
 ];
 
 pub struct Store {
@@ -149,7 +151,7 @@ fn migrate(db: &mut Connection, applied: usize) -> Result<()> {
     Ok(())
 }
 fn health(db: &Connection, config: &Config) -> Result<()> {
-    if schema(db)? == 2 {
+    if schema(db)? >= 2 {
         let mut ids =
             db.prepare("SELECT DISTINCT relay_id FROM submissions WHERE completed_at IS NULL")?;
         for id in ids.query_map([], |r| r.get::<_, String>(0))? {

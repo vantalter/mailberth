@@ -53,7 +53,6 @@ impl Lab {
         let server = Arc::new(Server {
             config,
             hostname: HOST.into(),
-            tls: None,
             verifier: None,
             writer: Writer::start(store).unwrap(),
             heavy: Arc::new(Semaphore::new(2)),
@@ -90,7 +89,7 @@ impl Lab {
             }),
         });
         Store::check(cfg).unwrap();
-        server.tls = tls::load(cfg).unwrap();
+        server.writer.1.tls.replace(cfg).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(pair.cert.der().clone()).unwrap();
         let client = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -927,7 +926,7 @@ async fn relay_mixed_results_and_ambiguous_terminator() {
         let (client, server) = UnixStream::pair().unwrap();
         let peer = fake_relay(
             server,
-            lab.server.tls.clone().unwrap(),
+            lab.server.writer.1.tls.acceptor().unwrap(),
             implicit,
             reply,
             lab.bytes(),
@@ -990,8 +989,10 @@ async fn relay_forbids_downgrade_and_untrusted_certificate() {
             if implicit {
                 assert!(
                     lab.server
+                        .writer
+                        .1
                         .tls
-                        .as_ref()
+                        .acceptor()
                         .unwrap()
                         .accept(server)
                         .await
@@ -1046,8 +1047,10 @@ async fn relay_rejected_login_pauses_before_mail() {
     let peer = async {
         let tls = lab
             .server
+            .writer
+            .1
             .tls
-            .as_ref()
+            .acceptor()
             .unwrap()
             .accept(server)
             .await
@@ -1077,4 +1080,18 @@ async fn relay_rejected_login_pauses_before_mail() {
         1
     );
     assert_eq!(lab.count("queue_recipients WHERE state='deferred'"), 3);
+}
+
+#[tokio::test]
+async fn shutdown_closes_idle_smtp_and_shares_connection_limits() {
+    let mut lab = Lab::new();
+    lab.settings().config.limits.max_connections_total = 2;
+    let ip = PEER.parse().unwrap();
+    let _smtp = lab.server.reserve(ip, Mode::Inbound).unwrap();
+    let _imap = lab.server.reserve(ip, Mode::Imap).unwrap();
+    assert!(lab.server.reserve(ip, Mode::StartTls).is_none());
+    let mut c = lab.connect().await;
+    lab.server.writer.1.stopping.send_replace(true);
+    c.send(b"", 421).await;
+    c.closed().await;
 }

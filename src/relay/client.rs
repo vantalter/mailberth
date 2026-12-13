@@ -252,3 +252,29 @@ pub(super) async fn send(
     let result = command(&mut io, ".").await?;
     record(writer, job, None, "final", result).await
 }
+
+#[tokio::test]
+async fn fuzz_smoke_relay_replies() {
+    let mut inputs = Vec::new();
+    crate::corpus::cases(
+        &[
+            b"250-greeting\r\n250 AUTH PLAIN LOGIN\r\n",
+            b"451 4.3.1 busy\r\n",
+            b"550 5.1.1 rejected\r\n",
+            b"250-unknown\r\n500 other\r\n",
+        ],
+        |s| inputs.push(s.to_vec()),
+    );
+    for raw in inputs {
+        let (client, mut peer) = tokio::io::duplex(raw.len() + 1);
+        peer.write_all(&raw).await.unwrap();
+        drop(peer);
+        let mut io: Channel = BufReader::new(Box::new(client));
+        if let Ok(r) = read(&mut io).await {
+            assert!((200..600).contains(&r.code));
+            if let Some(code) = r.enhanced {
+                assert!(code.bytes().all(|b| b == b'.' || b.is_ascii_digit()));
+            }
+        }
+    }
+}

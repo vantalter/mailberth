@@ -76,3 +76,19 @@ sender headers without granting any right to send as those addresses.
 Reject unsupported non-synchronizing literal framing and close the stream.
 Keep credentials and message bytes out of transcripts shared outside
 the lab. Parser fuzzing and resource exhaustion testing remain open.
+
+## M5 operational boundaries
+
+Trusted operators control the entire config path, renewal inputs and export
+parent. Secret files use owned private modes. The daemon opens final
+components without following symlinks, checks descriptor metadata and
+bounds reads. A privileged parent-directory replacement, root compromise
+or compromise of the daemon UID remains outside this boundary. Keep the
+ACME client separate and its installation tree root-controlled.
+
+Export holds the instance lock and writes to a fresh directory. User and
+folder strings never determine filesystem paths. Treat the result and its
+manifest as sensitive. A checksum detects corruption only when its source
+is trusted. Store backups encrypted off-host and test access after host
+loss. Do not share journals, queue output or snapshots without review.
+The [M5 review](m5-evidence.md#security-review) lists outstanding risks.

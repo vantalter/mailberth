@@ -8,3 +8,7 @@ pub use error::{Error, Result};
 mod imap;
 mod relay;
 mod smtp;
+mod telemetry;
+
+#[cfg(test)]
+mod corpus;

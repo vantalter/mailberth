@@ -114,3 +114,12 @@ real TCP listener validation, native Linux runs and sustained load remain
 unverified. No live mail or public DNS changes. Keep the listener disabled
 outside isolated tests. M5 production work remains gated by client evidence
 and the [release checklist](release-gates.md).
+
+## M5 hardening preview — release blocked
+
+Local shutdown and TLS renewal paths, fixed-field telemetry, offline
+Maildir export, load and recovery tests, a systemd sample and preview
+packaging are implemented. See [M5 evidence](m5-evidence.md),
+[Linux rehearsal](deployment.md) and [the release decision](release-gates.md).
+The database stays at schema 3. No Oracle deployment, live test message,
+DNS change, public upload or pilot was performed. M5 remains open.

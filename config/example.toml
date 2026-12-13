@@ -51,5 +51,5 @@ max_recipients_per_minute = 10
 # listen = ["127.0.0.1:993"]
 #
 # [tls]
-# cert_file = "/etc/minimaild/tls/fullchain.pem"
-# key_file = "/etc/minimaild/tls/privkey.pem"
+# cert_file = "/etc/minimaild/tls/current/fullchain.pem"
+# key_file = "/etc/minimaild/tls/current/privkey.pem"

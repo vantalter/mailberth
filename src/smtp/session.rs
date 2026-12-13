@@ -92,7 +92,12 @@ pub(super) async fn serve(
                 .is_some_and(|i| i.starttls);
     let mut tls = mode == Mode::Implicit;
     if tls {
-        let acceptor = server.tls.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        let acceptor = server
+            .writer
+            .1
+            .tls
+            .acceptor()
+            .ok_or(io::ErrorKind::InvalidInput)?;
         let socket = timeout(Duration::from_secs(30), acceptor.accept(io.into_inner()))
             .await
             .map_err(|_| io::ErrorKind::TimedOut)??;
@@ -105,12 +110,18 @@ pub(super) async fn serve(
     let mut line = zeroize::Zeroizing::new(Vec::with_capacity(if submit { 2048 } else { 552 }));
     let mut errors = 0;
     reply(&mut io, &format!("220 {host} ESMTP minimaild")).await?;
+    let mut stop = server.writer.1.stopping.subscribe();
     for _ in 0..1000 {
         if errors >= 20 {
             break;
         }
         // MAIL permits 26 additional octets for SIZE and 14 for BODY.
-        match codec::line(&mut io, &mut line, if submit { 2048 } else { 552 }, 300).await {
+        let input = tokio::select! {
+            biased;
+            _ = super::wait_for_stop(&mut stop) => return reply(&mut io, "421 4.3.2 Service stopping").await,
+            v=codec::line(&mut io,&mut line,if submit{2048}else{552},300)=>v
+        };
+        match input {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -170,11 +181,12 @@ pub(super) async fn serve(
                 envelope = None;
                 extended = ehlo;
                 if ehlo {
-                    let tls_option = if !tls && can_upgrade && server.tls.is_some() {
-                        "250-STARTTLS\r\n"
-                    } else {
-                        ""
-                    };
+                    let tls_option =
+                        if !tls && can_upgrade && server.writer.1.tls.acceptor().is_some() {
+                            "250-STARTTLS\r\n"
+                        } else {
+                            ""
+                        };
                     let auth_option = if submit && tls && session.is_none() {
                         "250-AUTH PLAIN LOGIN\r\n"
                     } else {
@@ -194,7 +206,9 @@ pub(super) async fn serve(
             Ok(Command::StartTls) => {
                 if !extended || envelope.is_some() || tls {
                     ORDER
-                } else if let Some(acceptor) = server.tls.as_ref().filter(|_| can_upgrade) {
+                } else if let Some(acceptor) =
+                    server.writer.1.tls.acceptor().filter(|_| can_upgrade)
+                {
                     if !io.buffer().is_empty() {
                         return reply(&mut io, "554 5.5.1 Pipelined STARTTLS rejected").await;
                     }

@@ -113,6 +113,23 @@ fn cli_admin_and_backup_round_trip() {
     assert_eq!(run(&["user", "list"], 0), "a@one.test\tdisabled\n");
     let restore = ["restore", "--input", input, "--offline", "--confirm"];
     run(&restore, 4);
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &daemon.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(35);
+    loop {
+        if let Some(status) = daemon.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(!socket.exists());
     drop(daemon);
     run(&restore[..4], 2);
     run(&restore, 0);

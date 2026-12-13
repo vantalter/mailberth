@@ -538,3 +538,167 @@ async fn fetch_macros_encoded_text_and_malformed_mime() {
     c.write("Café\r\n").await;
     assert!(c.response("OK").await.contains("* SEARCH 1\r\n"));
 }
+
+#[tokio::test]
+async fn renewal_retains_old_identity_on_failure_and_drains_idle() {
+    let mut lab = Lab::new();
+    let old = lab.enable_tls();
+    let files = lab.server.config.tls.as_ref().unwrap();
+    let live = &lab.server.writer.1.tls;
+    let original = live.expiration().unwrap();
+    let mut current = Client::login(&lab, &old).await;
+    let new = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
+    std::fs::write(&files.cert_file, new.cert.pem()).unwrap();
+    assert!(live.replace(&lab.server.config).is_err());
+    assert_eq!(live.expiration(), Some(original));
+    let mut before = Client::new(&lab, &old).await;
+    std::fs::write(&files.key_file, new.signing_key.serialize_pem()).unwrap();
+    live.replace(&lab.server.config).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(new.cert.der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let new = TlsConnector::from(std::sync::Arc::new(client));
+    let mut after = Client::new(&lab, &new).await;
+    assert!(
+        old.connect(HOST.try_into().unwrap(), peer(&lab))
+            .await
+            .is_err()
+    );
+    current.ok("NOOP").await;
+    current.write("x IDLE\r\n").await;
+    assert!(current.line().await.starts_with('+'));
+    lab.server.writer.1.stopping.send_replace(true);
+    for c in [&mut current, &mut before, &mut after] {
+        assert!(c.line().await.starts_with("* BYE"));
+    }
+}
+
+// Use real TLS over socket pairs. Listener admission and OS limits are
+// separate deployment tests. Keep the regular test run small.
+#[tokio::test]
+async fn load_idle_search_and_append() {
+    use std::{os::unix::fs::PermissionsExt, time::Instant};
+    let extended = std::env::var_os("MINIMAIL_LOAD").is_some();
+    let (clients, count) = if extended { (20, 10000) } else { (3, 100) };
+    let mut lab = Lab::new();
+    let tls = lab.enable_tls();
+    let mut sessions = Vec::new();
+    for _ in 0..clients {
+        let mut c = Client::login(&lab, &tls).await;
+        c.ok("SELECT INBOX").await;
+        c.write("x IDLE\r\n").await;
+        assert!(c.line().await.starts_with('+'));
+        sessions.push(c);
+    }
+    let start = Instant::now();
+    lab.server
+        .writer
+        .run(|s| s.accept_local(&["a@one.test"], MAIL.as_bytes()))
+        .await
+        .unwrap();
+    for c in &mut sessions {
+        assert_eq!(c.line().await, "* 1 EXISTS\r\n");
+    }
+    println!(
+        "delivery to all {clients} IDLE clients including commit {:?}",
+        start.elapsed()
+    );
+    for c in &mut sessions {
+        c.write("DONE\r\n").await;
+        c.response("OK").await;
+        c.ok("LOGOUT").await;
+    }
+    drop(sessions);
+
+    // Model repeated COPYs, so the full mailbox shares one immutable body.
+    lab.db.execute_batch(&format!("BEGIN IMMEDIATE;
+        WITH RECURSIVE copies(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM copies WHERE n<{count})
+        INSERT INTO mailbox_messages(mailbox_id,uid,message_id,internal_date,change_version)
+        SELECT 1,n,1,1700000000,n FROM copies;
+        UPDATE mailboxes SET uidnext={count}+1, change_version={count} WHERE id=1;
+        UPDATE account_usage SET message_count={count},logical_bytes=logical_bytes*{count} WHERE account_id=1;
+        COMMIT;")).unwrap();
+    let mut a = Client::login(&lab, &tls).await;
+    let start = Instant::now();
+    assert!(
+        a.ok("SELECT INBOX")
+            .await
+            .contains(&format!("* {count} EXISTS"))
+    );
+    println!("SELECT {count} {:?}", start.elapsed());
+    let mut times = vec![];
+    for _ in 0..20 {
+        let start = Instant::now();
+        let result = a.ok("UID SEARCH ALL").await;
+        times.push(start.elapsed());
+        assert_eq!(
+            result.lines().next().unwrap().split_whitespace().count(),
+            count + 2
+        );
+    }
+    times.sort_unstable();
+    println!("UID SEARCH ALL n=20 p50={:?} p95={:?}", times[9], times[18]);
+    let mut b = Client::login(&lab, &tls).await;
+    let dest = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dest.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut sizes = vec![1024, 102400];
+    if extended {
+        sizes.push(15 * 1024 * 1024);
+    }
+    for size in sizes {
+        let mut body = String::from("Subject: load\r\n\r\n");
+        while body.len() + 998 <= size - 2 {
+            body.push_str(&format!("{:996}\r\n", "a"));
+        }
+        body.push_str(&"a".repeat(size - body.len() - 2));
+        body.push_str("\r\n");
+        let cfg = lab.server.config.clone();
+        let path = dest.path().join(format!("snapshot-{size}"));
+        let start = Instant::now();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            crate::storage::backup::create(&cfg, &path).unwrap();
+            crate::storage::backup::verify(&path).unwrap();
+        });
+        tokio::join!(a.append("Sent", &body), b.append("Drafts", &body));
+        snapshot.await.unwrap();
+        println!(
+            "two {size} byte APPENDs + backup and verification {:?}",
+            start.elapsed()
+        );
+    }
+    for mailbox in ["Sent", "Drafts"] {
+        let result = b.ok(&format!("STATUS {mailbox} (MESSAGES)")).await;
+        assert!(result.contains(if extended { "MESSAGES 3" } else { "MESSAGES 2" }));
+    }
+}
+
+#[tokio::test]
+async fn slow_append_clients_release_capacity_on_disconnect() {
+    let mut lab = Lab::new();
+    let tls = lab.enable_tls();
+    let mut stalled = vec![];
+    for _ in 0..2 {
+        let mut c = Client::login(&lab, &tls).await;
+        c.write("x APPEND INBOX {4096}\r\n").await;
+        assert!(c.line().await.starts_with('+'));
+        c.write("partial").await;
+        stalled.push(c);
+    }
+    let mut other = Client::login(&lab, &tls).await;
+    other.cmd("APPEND INBOX {4096}", "NO").await;
+    other.ok("NOOP").await;
+    drop(stalled);
+    let permits = timeout(Duration::from_secs(3), lab.server.heavy.acquire_many(2))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(permits);
+    other.append("INBOX", MAIL).await;
+    assert!(other.ok("SELECT INBOX").await.contains("* 1 EXISTS"));
+}

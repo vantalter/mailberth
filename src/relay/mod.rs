@@ -102,7 +102,7 @@ async fn finish(writer: &Writer, job: &Job, result: Result<()>) -> Result<()> {
         Err(_) => None,
     };
     if let Some(msg) = reason {
-        eprintln!("Relay {} paused, {msg}", job.relay);
+        crate::telemetry::event("error", "relay", msg);
     }
     let token = job.token.clone();
     writer
@@ -111,26 +111,56 @@ async fn finish(writer: &Writer, job: &Job, result: Result<()>) -> Result<()> {
 }
 
 pub(crate) async fn worker(writer: Writer, profiles: BTreeMap<String, Profile>, host: String) {
-    loop {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut stop = writer.1.stopping.subscribe();
+    while !*stop.borrow() {
+        let stopping = stop.clone();
         let next = writer
-            .run(|s| {
+            .run(move |s| {
                 let t = now();
                 s.maintain(t)?;
+                if *stopping.borrow() {
+                    return Ok(None);
+                }
                 s.claim(t)
             })
             .await;
         match next {
             Ok(Some(job)) => {
-                if let Some(profile) = profiles.get(&job.relay)
-                    && attempt(&writer, &job, profile, &host).await.is_err()
-                {
-                    eprintln!("Relay result could not be saved, lease recovery required");
+                if *stop.borrow() {
+                    break;
                 }
+                writer.1.relay_active.store(1, Relaxed);
+                let started = std::time::Instant::now();
+                if let Some(profile) = profiles.get(&job.relay) {
+                    let saved = attempt(&writer, &job, profile, &host).await.is_ok();
+                    if !saved {
+                        crate::telemetry::event("error", "relay", "lease_recovery_required");
+                    }
+                    if let Some((id, _)) = job.recipients.first() {
+                        crate::telemetry::transfer(
+                            "relay",
+                            *id,
+                            if saved {
+                                "attempt_recorded"
+                            } else {
+                                "result_unavailable"
+                            },
+                            job.length,
+                            started,
+                        );
+                    }
+                }
+                writer.1.relay_active.store(0, Relaxed);
             }
-            Ok(None) => sleep(Duration::from_secs(5)).await,
-            Err(_) => {
-                eprintln!("Queue maintenance unavailable");
-                sleep(Duration::from_secs(15)).await;
+            other => {
+                let delay = if other.is_err() {
+                    crate::telemetry::event("warn", "relay", "maintenance_unavailable");
+                    15
+                } else {
+                    5
+                };
+                tokio::select! {_=stop.changed()=>break,_=sleep(Duration::from_secs(delay))=>{}}
             }
         }
     }

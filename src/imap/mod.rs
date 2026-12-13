@@ -45,7 +45,7 @@ pub(crate) async fn serve(
     peer: IpAddr,
     socket: impl Wire + 'static,
 ) -> Result<()> {
-    let tls = server.tls.as_ref().ok_or(Error::Auth)?;
+    let tls = server.writer.1.tls.acceptor().ok_or(Error::Auth)?;
     let stream = timeout(Duration::from_secs(30), tls.accept(socket))
         .await
         .map_err(|_| Error::Busy)??;
@@ -68,6 +68,9 @@ pub(crate) async fn serve(
     loop {
         if session.failures >= 10 {
             return session.send(LIMIT).await;
+        }
+        if *server.writer.1.stopping.borrow() {
+            return session.send("* BYE Service stopping\r\n").await;
         }
         match session.command(&mut input).await {
             Ok(true) => continue,
@@ -141,14 +144,19 @@ impl Session<'_> {
         let mut line = Zeroizing::new(Vec::new());
         let max = self.server.config.limits.max_imap_command_bytes;
         let parser = CommandCodec::default();
+        let mut stop = self.server.writer.1.stopping.subscribe();
         for _ in 0..=16 {
-            codec::line(
-                input,
-                &mut line,
-                max - raw.len(),
-                if self.auth.is_some() { TIMEOUT } else { 120 },
-            )
-            .await?;
+            tokio::select! {
+                biased;
+                _ = crate::smtp::wait_for_stop(&mut stop) => {
+                    self.send("* BYE Service stopping\r\n").await?;
+                    return Ok(false);
+                }
+                v = codec::line(
+                    input, &mut line, max - raw.len(),
+                    if self.auth.is_some() { TIMEOUT } else { 120 },
+                ) => v?
+            }
             raw.extend_from_slice(&line);
             let (tag, rest) =
                 raw.split_at(raw.iter().position(|b| *b == b' ').unwrap_or(raw.len()));
@@ -315,7 +323,7 @@ impl Session<'_> {
 
     async fn validate(&mut self) -> Result<()> {
         if let Some(a) = self.auth {
-            self.writer().run(move |s| s.guard_imap(a)).await?;
+            self.writer().refresh(move |s| s.guard_imap(a)).await?;
         }
         Ok(())
     }
@@ -327,7 +335,7 @@ impl Session<'_> {
         let (key, version, claim) = (old.key, old.version, !self.readonly);
         if let Some(snapshot) = self
             .writer()
-            .run(move |s| s.snapshot(auth, key, claim, Some(version)))
+            .refresh(move |s| s.snapshot(auth, key, claim, Some(version)))
             .await?
         {
             let output = view::reconcile(self.selected.as_mut().ok_or(Error::Auth)?, snapshot);
@@ -346,7 +354,7 @@ impl Session<'_> {
         let version = previous.version;
         let Some(current) = self
             .writer()
-            .run(move |s| s.snapshot(auth, key, false, Some(version)))
+            .refresh(move |s| s.snapshot(auth, key, false, Some(version)))
             .await?
         else {
             return Ok(());
@@ -377,6 +385,7 @@ impl Session<'_> {
     async fn idle(&mut self, input: &mut Input) -> Result<String> {
         let mut events = self.writer().subscribe();
         events.borrow_and_update();
+        let mut stop = self.server.writer.1.stopping.subscribe();
         self.send("+ idling\r\n").await?;
         let mut line = Vec::new();
         {
@@ -388,6 +397,7 @@ impl Session<'_> {
                 self.refresh().await.map_err(|_| Error::Auth)?;
                 tokio::select! {
                     biased;
+                    _ = crate::smtp::wait_for_stop(&mut stop) => return Err(Error::Auth),
                     value=&mut done=>{value?;break;}
                     value=events.changed()=>{value.map_err(|_|Error::Auth)?;}
                 }

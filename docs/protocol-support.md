@@ -58,3 +58,11 @@ LOGIN. Eight-bit submissions require upstream 8BITMIME. Payloads stream
 from SQLite with dot transparency and a digest check before the terminator.
 The client connects only to the selected profile and never resolves
 recipients' MX records for delivery.
+
+## M5 lifecycle
+
+The advertised command set is unchanged. TLS rotation affects subsequent
+handshakes. Idle clients can receive SMTP 421 or IMAP BYE during a planned
+stop. A missing final response can leave the sender uncertain about
+acceptance. Reconnect and check durable state before any manual retry.
+See [shutdown and rotation](adr/0008-shutdown-and-reload.md).

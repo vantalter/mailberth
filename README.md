@@ -38,3 +38,11 @@ The example leaves all network listeners off. See the
 Run `cargo test --locked -- --include-ignored` on a host
 that permits Unix and loopback TCP binds for all three listener tests. See the
 [protocol matrix](docs/protocol-support.md) for current limitations.
+
+## M5 hardening preview
+
+[Local results and limitations](docs/m5-evidence.md) cover the shutdown,
+TLS, load and recovery work. Run `scripts/m5-checks.sh` for the extended
+synthetic workload. See the [Linux runbook](docs/deployment.md) for
+packaging, systemd, Maildir export, upgrades and the pending pilot.
+The [release checklist](docs/release-gates.md) still blocks v1.

@@ -17,6 +17,9 @@ cover transactional sending via clients. Obtain account-specific approval
 for intended correspondence, verify domains and check actual plan limits.
 Keep MX unchanged until all gates pass.
 
+See the [Linux rehearsal and pilot runbook](deployment.md) for systemd,
+renewal, alert response, upgrades and recovery exercises.
+
 ## Local administration
 
 Use the [README setup](../README.md#local-preview) with a short path, a
@@ -124,7 +127,7 @@ A non-loopback bind requires offering STARTTLS. SMTP remains opportunistic.
 
 Run `minimail_local check-config` then `minimail_local serve` in the foreground.
 Check-config validates settings and files without opening ports. A failed
-bind aborts startup. Restart after certificate changes. The service may
+bind aborts startup. Run `reload-tls` after certificate changes. The service may
 consult the system DNS resolver for mail authentication. The automated
 tests instead use offline records or an unavailable verifier.
 
@@ -166,7 +169,7 @@ and reconciling subsequent work. Keep listeners private throughout.
    without sending MAIL. Use these options only with approved test peers
    and an isolated resolver. External reachability, provider policies,
    domain verification and SPF, DKIM and DMARC publication need separate
-   review. Restart after certificate renewal or credential changes.
+   review. Reload server certificates with `reload-tls`. Restart after relay credential changes.
 
 ## Queue operations
 
@@ -227,8 +230,8 @@ must cover the configured hostname and use an isolated trusted lab CA.
 listen = ["127.0.0.1:1993"]
 
 [tls]
-cert_file = "/etc/minimaild/tls/fullchain.pem"
-key_file = "/etc/minimaild/tls/privkey.pem"
+cert_file = "/etc/minimaild/tls/current/fullchain.pem"
+key_file = "/etc/minimaild/tls/current/privkey.pem"
 ```
 
 Use port 993 for the standard implicit TLS service and a higher port

@@ -96,6 +96,12 @@ impl Store {
         mut body: std::fs::File,
         submission: Option<Submission>,
     ) -> Result<Delivery> {
+        let started = std::time::Instant::now();
+        let component = if submission.is_some() {
+            "submission"
+        } else {
+            "smtp"
+        };
         let count = recipients.len() + submission.as_ref().map_or(0, |s| s.remote.len());
         if count == 0 || count > self.config.limits.max_recipients_per_message {
             return Err(Error::Invalid("recipient count"));
@@ -146,6 +152,7 @@ impl Store {
         tx.commit()?;
         #[cfg(test)]
         super::tests::crash_point("after");
+        crate::telemetry::transfer(component, message_id, "committed", size as i64, started);
         Ok(Delivery {
             message_id,
             delivered_local: targets.len(),

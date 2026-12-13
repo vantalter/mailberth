@@ -502,3 +502,32 @@ impl Session<'_> {
         Ok(())
     }
 }
+
+#[test]
+fn fuzz_smoke_imap_literals_sections_and_mime() {
+    use imap_codec::{CommandCodec, decode::Decoder, imap_types::command::CommandBody};
+    let codec = CommandCodec::default();
+    crate::corpus::cases(&[
+        b"a UID FETCH 1:*,9,3:1 (BODY.PEEK[1.MIME] FLAGS)\r\n",
+        b"a APPEND INBOX {6}\r\nbody\r\n\r\n",b"a LIST \"\" \"A/%\"\r\n",
+        b"a SEARCH OR (NOT (SEEN)) (UID 1:*)\r\n",b"a LOGIN {1}\r\na {3}\r\nabc\r\n",
+        b"From: user@local.test\r\nContent-Type: multipart/mixed; boundary=part\r\n\r\n--part\r\nContent-Type: message/rfc822\r\n\r\nSubject: hi\r\n\r\ntext\r\n--part--\r\n",
+        b"Subject: =?UTF-8?B?Q2Fmw6k=?=\r\nContent-Transfer-Encoding: base64\r\n\r\neA==\r\n"
+    ],|raw|{
+        if let Ok((remaining,cmd))=codec.decode(raw){
+            assert!(remaining.len()<raw.len());
+            if let CommandBody::Fetch{sequence_set,..}=cmd.body{
+                for n in 1..=8{let _=view::contains(&sequence_set,n,8);}
+            }
+        }
+        if let Some(message)=parser().parse(raw){
+            let root=Some(message.root_part());
+            let _=structure(root,true,raw.len());
+            let _=envelope(root);
+            assert_eq!(section(root,raw,None).1.unwrap().as_ref(),raw);
+            for part in message.parts(){let _=(part.raw_headers(),part.raw_body());}
+        }
+    });
+    let nested = format!("a SEARCH {}SEEN{}\r\n", "(".repeat(1000), ")".repeat(1000));
+    assert!(codec.decode(nested.as_bytes()).is_err());
+}

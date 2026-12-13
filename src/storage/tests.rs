@@ -640,3 +640,200 @@ fn imap_expunge_respects_live_relay_reference() {
     s.maintain(queue::now()).unwrap();
     assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 0);
 }
+
+#[test]
+fn recovery_drill_export_and_original_retention() {
+    let (root, mut s) = setup();
+    enable_relay(&mut s);
+    let cfg = s.config.clone();
+    let auth = s.authenticate(B, "synthetic").unwrap().unwrap();
+    let snapshot = root.path().join("drill.sqlite3");
+    let export_dir = root.path().join("maildir");
+    submit(&mut s, true).unwrap();
+    let k = s.select_imap(auth, "INBOX", true).unwrap().key;
+    s.flags_imap(
+        auth,
+        k,
+        vec![1],
+        imap::Flags {
+            bits: 31,
+            words: "important".into(),
+        },
+        0,
+    )
+    .unwrap();
+    backup::create(&cfg, &snapshot).unwrap();
+    backup::verify(&snapshot).unwrap();
+    s.expunge_imap(auth, k, None).unwrap();
+    let job = s.claim(queue::now()).unwrap().unwrap();
+    s.outcome(&job.token, Some(1), "rcpt", Some(250), None, None)
+        .unwrap();
+    s.barrier(&job.token, 1).unwrap();
+    s.outcome(&job.token, None, "final", Some(250), None, None)
+        .unwrap();
+    s.maintain(queue::now()).unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 0);
+    assert!(matches!(
+        export::maildir(&cfg, B, None),
+        Err(Error::Conflict)
+    ));
+    drop(s);
+    let saved = backup::restore(&cfg, &snapshot).unwrap().unwrap();
+    assert_eq!(
+        number(
+            &connect(&saved, false).unwrap(),
+            "SELECT count(*) FROM messages"
+        ),
+        0
+    );
+    let mut restored = Store::open(cfg.clone()).unwrap();
+    let snap = restored.select_imap(auth, "INBOX", false).unwrap();
+    assert_ne!(snap.key.validity, k.validity);
+    assert_eq!(snap.entries[0].flags.bits, 31);
+    assert_eq!(restored.imap_bytes(auth, snap.key, 1).unwrap(), MESSAGE);
+    assert_eq!(
+        number(
+            &restored.db,
+            "SELECT count(*) FROM queue_recipients WHERE state='held'"
+        ),
+        1
+    );
+    assert!(restored.claim(queue::now()).unwrap().is_none());
+    drop(restored);
+    let expected = export::maildir(&cfg, B, None).unwrap();
+    assert_eq!(
+        export::maildir(&cfg, B, Some(&export_dir)).unwrap(),
+        expected
+    );
+    let file = fs::read_dir(export_dir.join("cur"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(file.to_str().unwrap().ends_with(":2,DFRST"));
+    assert_eq!(fs::read(file).unwrap(), MESSAGE);
+    let manifest = fs::read_to_string(export_dir.join("manifest.jsonl")).unwrap();
+    assert!(manifest.contains("important") && manifest.contains("sha256"));
+    assert_eq!(manifest.lines().last().unwrap(), expected);
+    assert!(export::maildir(&cfg, B, Some(&export_dir)).is_err());
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&export_dir, &link).unwrap();
+    assert!(export::maildir(&cfg, B, Some(&link)).is_err());
+}
+
+#[test]
+fn outage_and_busy_writer_leave_budgets_and_bytes_intact() {
+    let (_root, mut s) = setup();
+    enable_relay(&mut s);
+    let other = Connection::open(s.config.database()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    s.db.busy_timeout(Duration::from_millis(10)).unwrap();
+    assert!(submit(&mut s, true).is_err());
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 0);
+    assert_eq!(number(&s.db, "SELECT count(*) FROM queue_recipients"), 0);
+    submit(&mut s, true).unwrap();
+    let start = queue::now();
+    let job = s.claim(start).unwrap().unwrap();
+    s.outcome(&job.token, None, "connect", None, None, Some("offline"))
+        .unwrap();
+    let later = start + 24 * 60 * 60 * 1000;
+    s.maintain(later).unwrap();
+    assert!(s.claim(later).unwrap().is_none());
+    assert_eq!(s.chunk(job.message, 0).unwrap(), MESSAGE);
+    s.resume("lab").unwrap();
+    let next = s.claim(later).unwrap().unwrap();
+    assert_eq!(next.recipients, job.recipients);
+    assert_ne!(next.token, job.token);
+    assert!(s.barrier(&job.token, 1).is_err());
+}
+
+#[test]
+fn shutdown_drains_an_accepted_write_after_caller_disconnect() {
+    let (_dir, s) = setup();
+    let cfg = s.config.clone();
+    let writer = Writer::start(s).unwrap();
+    let wait = writer
+        .enqueue(|s| s.accept_local(&[A, B], MESSAGE))
+        .unwrap();
+    drop(wait);
+    writer.1.stopping.send_replace(true);
+    writer.drain().unwrap();
+    assert_mail(
+        &connect(&cfg.database(), false).unwrap(),
+        1,
+        MESSAGE.len() as i64,
+    );
+}
+
+#[test]
+fn kill_during_mixed_acceptance() {
+    if let Ok(root) = std::env::var("MINIMAIL_TEST_DIR") {
+        let mut s = Store::open(config(Path::new(&root))).unwrap();
+        enable_relay(&mut s);
+        submit(&mut s, true).unwrap();
+        panic!("missing crash hook");
+    }
+    let (root, s) = setup();
+    drop(s);
+    for (phase, n) in [("before", 0), ("after", 1)] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "storage::tests::kill_during_mixed_acceptance"])
+            .env("MINIMAIL_TEST_DIR", root.path())
+            .env("MINIMAIL_TEST_PHASE", phase)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !root.path().join(phase).exists() {
+            assert!(child.try_wait().unwrap().is_none());
+            assert!(start.elapsed() < Duration::from_secs(15));
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        let s = Store::open(config(root.path())).unwrap();
+        for table in [
+            "messages",
+            "submissions",
+            "queue_recipients",
+            "mailbox_messages",
+        ] {
+            assert_eq!(number(&s.db, &format!("SELECT count(*) FROM {table}")), n);
+        }
+        assert_eq!(
+            number(&s.db, "SELECT sum(message_count) FROM account_usage"),
+            n
+        );
+        if n == 1 {
+            assert_eq!(s.chunk(1, 0).unwrap(), MESSAGE);
+        }
+    }
+}
+
+#[test]
+fn status_and_alert_queries_work_before_and_after_backup() {
+    let (root, mut store) = setup();
+    let read = |s: &Store| serde_json::from_str::<serde_json::Value>(&s.status().unwrap()).unwrap();
+    assert!(read(&store)["last_backup_at"].is_null());
+    store
+        .metrics
+        .auth_failures
+        .store(10, std::sync::atomic::Ordering::Relaxed);
+    store.alerts().unwrap();
+    assert_eq!(
+        store
+            .metrics
+            .last_auth_failures
+            .load(std::sync::atomic::Ordering::Relaxed),
+        10
+    );
+    enable_relay(&mut store);
+    submit(&mut store, true).unwrap();
+    backup::create(&store.config, &root.path().join("alert-test")).unwrap();
+    store.alerts().unwrap();
+    let status = read(&store);
+    assert!(status["last_backup_at"].is_number());
+    assert_eq!(status["auth_failures"], 10);
+    assert!(!status.to_string().contains("synthetic"));
+}

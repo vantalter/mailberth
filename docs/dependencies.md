@@ -65,3 +65,22 @@ The server owns TLS, command deadlines, literal admission, mailbox
 semantics and response serialization. mail-parser 1.0.4 supplies parsed
 address fields, MIME children and raw octet slices. Rust and Python
 standard library clients exercise the same TLS entry point.
+
+## M5 build and release checks
+
+Tokio signal support adds signal-hook-registry 1.4.9 (MIT OR Apache-2.0).
+The [packager](../scripts/package.py) checks every SPDX identifier in the
+target Cargo graph against a small allowlist. It includes build inputs
+and skips dev-only edges. The graph may contain optional feature inputs.
+It checks declared expressions, without making a legal determination.
+Crate digests come from Cargo.lock. The bundled SQLite component identifies
+the amalgamation by source digest. The binary carries its own digest.
+See the [CycloneDX format](https://cyclonedx.org/specification/overview/)
+and [SQLite provenance](https://sqlite.org/copyright.html).
+
+The package includes upstream license and notice files found at the crate
+root or in named license directories. Confirm source attribution, native
+components and the three missing notices in the [review](m5-evidence.md)
+before distribution. The audit uses [RustSec](https://rustsec.org/) via
+cargo-audit 0.23.0 as a separate build tool. Run `cargo audit --deny warnings`
+with a fresh database. Review every warning, document fixes and rerun.

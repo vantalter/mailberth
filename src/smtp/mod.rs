@@ -32,7 +32,6 @@ enum Mode {
 pub(crate) struct Server {
     pub(crate) config: Config,
     hostname: String,
-    pub(crate) tls: Option<tokio_rustls::TlsAcceptor>,
     verifier: Option<mail_auth::MessageAuthenticator>,
     pub(crate) writer: Writer,
     pub(crate) heavy: Arc<Semaphore>,
@@ -55,6 +54,11 @@ impl Drop for Slot {
             }
         }
     }
+}
+
+// Drop the watch borrow before the caller awaits any protocol writes.
+pub(crate) async fn wait_for_stop(stop: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = stop.wait_for(|value| *value).await;
 }
 
 impl Server {
@@ -104,9 +108,15 @@ impl Server {
         Some(Slot(self.clone(), (ip, protocol)))
     }
     async fn listen(self: Arc<Self>, listener: TcpListener, mode: Mode) {
+        let mut stopping = self.writer.1.stopping.subscribe();
         loop {
-            let Ok((socket, peer)) = listener.accept().await else {
-                eprintln!("SMTP accept failed");
+            let accepted = tokio::select! {
+                biased;
+                _ = wait_for_stop(&mut stopping) => return,
+                v=listener.accept()=>v
+            };
+            let Ok((socket, peer)) = accepted else {
+                crate::telemetry::event("error", "listener", "accept_failed");
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue;
             };
@@ -118,19 +128,31 @@ impl Server {
                 continue;
             };
             tokio::spawn(async move {
-                if mode == Mode::Imap {
-                    let _ = crate::imap::serve(&slot.0, ip, socket).await;
-                    return;
-                }
-                let _ = session::serve(&slot.0, ip, socket, mode).await;
+                let started = std::time::Instant::now();
+                let (component, ok) = if mode == Mode::Imap {
+                    (
+                        "imap",
+                        crate::imap::serve(&slot.0, ip, socket).await.is_ok(),
+                    )
+                } else {
+                    (
+                        if mode == Mode::Inbound {
+                            "smtp"
+                        } else {
+                            "submission"
+                        },
+                        session::serve(&slot.0, ip, socket, mode).await.is_ok(),
+                    )
+                };
+                crate::telemetry::connection(component, started, ok);
             });
         }
     }
 }
 
-pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
+pub(crate) fn start(config: Config, writer: Writer) -> Result<Runtime> {
     let profiles = crate::relay::profiles(&config)?;
-    let tls = tls::load(&config)?;
+    writer.1.tls.replace(&config)?;
     let hostname = domain(&config.server.hostname)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -167,11 +189,10 @@ pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
     let inbound = config.smtp.as_ref().is_some_and(|s| s.inbound.is_some());
     let verifier = inbound.then(auth::resolver).flatten();
     if inbound && verifier.is_none() {
-        eprintln!("SMTP DNS verifier unavailable, tagging temperror");
+        crate::telemetry::event("warn", "smtp", "dns_verifier_unavailable");
     }
     let server = Arc::new(Server {
         hostname,
-        tls,
         verifier,
         writer,
         heavy: Arc::new(Semaphore::new(config.limits.max_active_message_operations)),
@@ -183,7 +204,7 @@ pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
         runtime.spawn(server.clone().listen(listener, mode));
     }
     drop(guard);
-    Ok(Some(runtime))
+    Ok(runtime)
 }
 
 pub(crate) fn check_dns(config: &Config, name: &str) -> Result<()> {

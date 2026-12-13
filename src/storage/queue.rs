@@ -449,7 +449,67 @@ impl Store {
           "free_bytes":fs.f_bavail.saturating_mul(fs.f_frsize),"wal_bytes":wal,"queue":states,"oldest_seconds":oldest.max(0)/1000,"pending_notices":pending,"relays":relays,
           "sessions":{"imap":m.imap.load(Relaxed),"inbound":m.inbound.load(Relaxed),"submission":m.submission.load(Relaxed)},"active_messages":m.active.load(Relaxed),"auth_failures":m.auth_failures.load(Relaxed),
           "inbound_data":{"accepted":m.accepted.load(Relaxed),"rejected":m.rejected.load(Relaxed),"deferred":m.deferred.load(Relaxed)},
-          "rss_bytes":memory,"last_backup_at":backup,"certificate_expires_at":crate::smtp::tls::expiration(&self.config).ok().flatten()});
+          "rss_bytes":memory,"last_backup_at":backup,"certificate_expires_at":m.tls.expiration()});
         Ok(format!("{report}\n"))
+    }
+}
+
+impl Store {
+    pub(crate) fn alerts(&self) -> Result<()> {
+        use crate::telemetry::event;
+        use std::sync::atomic::Ordering::Relaxed;
+        let timestamp = now();
+        if self.config.space(0).is_err() {
+            event("error", "storage", "low_space");
+        }
+        if let Some(expiry) = self.metrics.tls.expiration() {
+            let left = expiry * 1000 - timestamp;
+            if left <= 7 * DAY {
+                event("error", "tls", "expires_within_week");
+            } else if left <= 14 * DAY {
+                event("warn", "tls", "expires_within_fortnight");
+            }
+        }
+        let failures = self.metrics.auth_failures.load(Relaxed);
+        if failures.saturating_sub(self.metrics.last_auth_failures.swap(failures, Relaxed)) >= 10 {
+            event("warn", "authentication", "repeated_failures");
+        }
+        for (sql, state) in [
+            ("SELECT 1 FROM paused_relays", "paused"),
+            (
+                "SELECT 1 FROM queue_recipients WHERE state IN ('held','uncertain')",
+                "review_required",
+            ),
+            (
+                "SELECT 1 FROM local_notices WHERE delivered_at IS NULL",
+                "notices_pending",
+            ),
+        ] {
+            if self.db.prepare(sql)?.exists([])? {
+                event("warn", "relay", state);
+            }
+        }
+        if self
+            .db
+            .prepare("SELECT 1 FROM submissions WHERE completed_at IS NULL AND created_at<?")?
+            .exists([timestamp - 60 * MINUTE])?
+        {
+            event("warn", "relay", "queue_older_than_hour");
+        }
+        let fresh = self
+            .config
+            .server
+            .data_dir
+            .join("last-backup")
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() < 26 * 3600);
+        if !fresh {
+            event("warn", "storage", "backup_stale_or_missing");
+        }
+        Ok(())
     }
 }

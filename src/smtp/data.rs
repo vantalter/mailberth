@@ -284,3 +284,31 @@ pub(super) async fn deliver(
     }
     Ok(true)
 }
+
+#[tokio::test]
+async fn fuzz_smoke_data_framing() {
+    let cfg: crate::config::Config =
+        toml::from_str(include_str!("../../config/example.toml")).unwrap();
+    let mut inputs = Vec::new();
+    crate::corpus::cases(
+        &[
+            b"Subject: a\r\n\r\n..body\r\n.\r\n",
+            b"X: ok\r\n folded\r\n\r\n.\r\n",
+            b"X: bad\n.\n",
+            b"X: a\r\n\r\n\0\r\n.\r\n",
+        ],
+        |v| inputs.push(v.to_vec()),
+    );
+    for raw in inputs {
+        let (client, mut peer) = tokio::io::duplex(raw.len() + 1);
+        peer.write_all(&raw).await.unwrap();
+        drop(peer);
+        let mut io: Channel = tokio::io::BufReader::new(Box::new(client));
+        if let Ok(stage) =
+            read_data(&mut io, tempfile::tempfile().unwrap(), &cfg.limits, true).await
+        {
+            assert!(raw.windows(5).any(|w| w == b"\r\n.\r\n"));
+            assert!(stage.headers.len() <= cfg.limits.max_header_bytes);
+        }
+    }
+}

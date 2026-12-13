@@ -6,6 +6,7 @@ mod worker;
 pub(crate) use worker::Writer;
 pub mod backup;
 mod delivery;
+pub mod export;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +37,13 @@ pub struct Store {
 fn lock(config: &Config) -> Result<File> {
     let file = lock_file(config, "instance.lock")?;
     file.try_lock().map_err(|_| Error::Conflict)?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(Error::Invalid("expected private owned lock file"));
+    }
     Ok(file)
 }
 fn snapshot_lock(config: &Config, exclusive: bool) -> Result<File> {
@@ -55,7 +63,7 @@ fn lock_file(config: &Config, name: &str) -> Result<File> {
         .write(true)
         .create(true)
         .truncate(false)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .mode(0o600)
         .open(path)?;
     Ok(file)
@@ -173,6 +181,14 @@ fn health(db: &Connection, config: &Config) -> Result<()> {
     Ok(())
 }
 impl Store {
+    pub(crate) fn reload_tls(&self) -> Result<()> {
+        if self.config.tls.is_none() {
+            return Err(Error::Invalid("TLS is not configured"));
+        }
+        self.metrics.tls.replace(&self.config)?;
+        crate::telemetry::event("info", "tls", "identity_reloaded");
+        Ok(())
+    }
     pub fn init(config: &Config) -> Result<()> {
         config.paths(true)?;
         let _lock = lock(config)?;

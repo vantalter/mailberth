@@ -24,6 +24,7 @@ const RESPONSE_LIMIT: usize = 512 * 1024;
 #[serde(deny_unknown_fields)]
 pub enum Action {
     Status,
+    ReloadTls,
     Jobs {
         state: Option<String>,
         id: Option<i64>,
@@ -141,6 +142,7 @@ fn execute(store: &Writer, socket: &mut UnixStream) -> Result<String> {
             let password =
                 std::str::from_utf8(&secret).map_err(|_| Error::Invalid("password encoding"))?;
             match action {
+                Action::ReloadTls => store.reload_tls()?,
                 Action::Status => return store.status(),
                 Action::Jobs { state, id, after } => {
                     return store.queue_list(state.as_deref(), id, after);
@@ -199,9 +201,16 @@ pub fn doctor(
 ) -> Result<()> {
     Store::check(config)?;
     println!("Config, disk reserve, file permissions and database checks passed");
+    println!(
+        "Limits allow {} connections, {} active message operations and {} bytes per message. Disk reserve is {} bytes.",
+        config.limits.max_connections_total,
+        config.limits.max_active_message_operations,
+        config.limits.max_message_bytes,
+        config.storage.min_free_disk_bytes
+    );
     if let Some(expiry) = crate::smtp::tls::expiration(config)? {
         let days = (expiry - chrono::Utc::now().timestamp()) / 86400;
-        println!("TLS hostname and key verified, {days} days to leaf expiry");
+        println!("TLS hostname and key verified, {days} days to earliest certificate expiry");
         if days <= 14 {
             eprintln!("Renew the TLS certificate soon");
         }
@@ -254,12 +263,77 @@ pub fn serve(config: Config) -> Result<()> {
     }
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    let _smtp = crate::smtp::start(config, store.clone())?;
-    for incoming in listener.incoming() {
-        if handle(&store, incoming?).is_err() {
-            eprintln!("admin connection failed");
+    listener.set_nonblocking(true)?;
+    let runtime = crate::smtp::start(config, store.clone())?;
+    let result = runtime.block_on(supervise(listener, store.clone()));
+    store.1.stopping.send_replace(true);
+    // Gracefully close readers and let active protocol writes complete.
+    // A remaining relay task can be aborted safely at the durable barrier.
+    let until = std::time::Instant::now() + Duration::from_secs(12);
+    while std::time::Instant::now() < until && store.1.active_sessions() != 0 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    runtime.shutdown_timeout(Duration::from_secs(8));
+    store.drain()?;
+    if check_socket(&path).is_ok() {
+        fs::remove_file(&path)?;
+    }
+    crate::telemetry::event("info", "daemon", "stopped");
+    result
+}
+
+async fn supervise(listener: UnixListener, store: Writer) -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let listener = tokio::net::UnixListener::from_std(listener)?;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hup = signal(SignalKind::hangup())?;
+    let mut timer = tokio::time::interval(Duration::from_secs(60));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut requests = tokio::task::JoinSet::new();
+    crate::telemetry::event("info", "daemon", "ready");
+    loop {
+        tokio::select! {
+            biased;
+            _ = term.recv() => break,
+            _ = interrupt.recv() => break,
+            _ = hup.recv() => {
+                // Let the writer serialize the swap with admin reloads. A
+                // slow disk must not prevent the supervisor receiving TERM.
+                if store.enqueue(|s| {
+                    if s.reload_tls().is_err() {
+                        crate::telemetry::event("error", "tls", "reload_failed");
+                    }
+                    Ok(())
+                }).is_err() {
+                    crate::telemetry::event("error", "tls", "reload_busy");
+                }
+            }
+            _ = timer.tick() => {
+                if store.enqueue(|s| {
+                    if s.alerts().is_err() {
+                        crate::telemetry::event("warn", "storage", "status_unavailable");
+                    }
+                    Ok(())
+                }).is_err() {
+                    crate::telemetry::event("warn", "storage", "status_busy");
+                }
+            }
+            result = requests.join_next(), if !requests.is_empty() => {
+                if !matches!(result, Some(Ok(Ok(())))) {
+                    crate::telemetry::event("warn", "admin", "request_failed");
+                }
+            }
+            socket = listener.accept(), if requests.is_empty() => {
+                let socket = socket?.0.into_std()?;
+                socket.set_nonblocking(false)?;
+                let owner = store.clone();
+                requests.spawn_blocking(move || handle(&owner, socket));
+            }
         }
     }
+    store.1.stopping.send_replace(true);
+    crate::telemetry::event("info", "daemon", "draining");
     Ok(())
 }
 

@@ -213,7 +213,12 @@ pub(crate) fn private_dir(path: &Path, create: bool) -> Result<()> {
 }
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let file = fs::File::open(path)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(path)?;
         if !file.metadata()?.is_file() || file.metadata()?.mode() & 0o022 != 0 {
             return Err(Error::Invalid(
                 "config must be a regular file without group/other write access",

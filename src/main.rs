@@ -26,6 +26,8 @@ enum Command {
     Init,
     /// Validate settings and the initialized database.
     CheckConfig,
+    /// Validate and atomically reload the configured TLS identity.
+    ReloadTls,
     /// Check local storage and TLS. DNS and relay login are explicit opt-ins.
     Doctor {
         #[arg(long)]
@@ -52,6 +54,9 @@ enum Command {
     Alias(Alias),
     #[command(subcommand)]
     Backup(Backup),
+    /// Extract one account from an offline, current-schema database.
+    #[command(subcommand)]
+    Export(Export),
     /// Replace offline database, retaining the previous copy.
     Restore {
         #[arg(long)]
@@ -128,6 +133,17 @@ enum Alias {
     },
 }
 #[derive(Subcommand)]
+enum Export {
+    Maildir {
+        #[arg(long)]
+        user: String,
+        #[arg(long, required_unless_present = "dry_run")]
+        output: Option<PathBuf>,
+        #[arg(long, conflicts_with = "output")]
+        dry_run: bool,
+    },
+}
+#[derive(Subcommand)]
 enum Backup {
     Create {
         #[arg(long)]
@@ -175,6 +191,14 @@ fn run(cli: Cli) -> Result<u8> {
         Command::Backup(Backup::Create { output }) => {
             backup::create(&config, &std::path::absolute(output)?)?
         }
+        Command::Export(Export::Maildir { user, output, .. }) => {
+            let dest = output.map(std::path::absolute).transpose()?;
+            println!(
+                "{}",
+                minimaild::storage::export::maildir(&config, &user, dest.as_deref())?
+            );
+            return Ok(0);
+        }
         Command::Restore { input, .. } => {
             if let Some(path) = backup::restore(&config, &input)? {
                 println!("Previous database retained at {}", path.display());
@@ -183,6 +207,7 @@ fn run(cli: Cli) -> Result<u8> {
         command => {
             let mut password = Zeroizing::new(String::new());
             let action = match command {
+                Command::ReloadTls => Action::ReloadTls,
                 Command::Status { .. } => Action::Status,
                 Command::Queue(op) => match op {
                     Queue::List { state, after } => Action::Jobs {

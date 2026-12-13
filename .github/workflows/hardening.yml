@@ -1,0 +1,39 @@
+name: Release checks
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 4 * * 1'
+  pull_request:
+    paths: [Cargo.toml, Cargo.lock, '.github/workflows/hardening.yml']
+  push:
+    paths: [Cargo.toml, Cargo.lock]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit --deny warnings
+  candidate:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked -- --include-ignored
+      - run: scripts/m5-checks.sh
+      - run: |
+          python3 scripts/package.py "$(rustc -vV | sed -n 's/^host: //p')"
+      - run: timeout 120 scripts/check-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-preview-${{ matrix.os }}
+          path: local/dist/
+          if-no-files-found: error
+          retention-days: 7

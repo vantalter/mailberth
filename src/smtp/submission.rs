@@ -251,3 +251,74 @@ pub(super) fn headers(
     result.extend_from_slice(b"\r\n");
     Ok(result)
 }
+
+#[test]
+fn fuzz_smoke_submission_and_envelopes() {
+    crate::corpus::cases(
+        &[
+            b"EHLO a.test\r\n",
+            b"MAIL FROM:<a@one.test> SIZE=22\r\n",
+            b"RCPT TO:<recipient@other.test>\r\n",
+            b"AUTH PLAIN AHVzZXIAcGFzcw==\r\n",
+            b"DATA\r\n",
+            b"From: A <a@one.test>\r\nBcc: hidden@one.test\r\n\tmore\r\n\r\n",
+            b"AHVzZXIAcGFzcw==",
+        ],
+        |raw| {
+            for ext in [true, false] {
+                if let Ok(
+                    codec::Command::Recipient(path) | codec::Command::Mail { from: path, .. },
+                ) = codec::parse(raw, ext)
+                {
+                    assert!(!path.contains(['\r', '\n', '\0']));
+                }
+            }
+            if let Ok(s) = std::str::from_utf8(raw) {
+                let _ = decode(s);
+                let _ = author(s);
+            }
+            let mut ctx = Submission {
+                session: (1, 1),
+                from: "a@one.test".into(),
+                authors: vec![],
+                header_id: String::new(),
+                remote: vec![],
+                eight_bit: false,
+            };
+            if let Ok(h) = headers(
+                &mut ctx,
+                raw,
+                "mail.test",
+                "abc",
+                "Wed, 1 Jan 2025 12:00:00 +0000",
+            ) {
+                assert!(h.ends_with(b"\r\n\r\n"));
+                assert!(!ctx.authors.is_empty());
+            }
+        },
+    );
+}
+
+#[tokio::test]
+async fn saturated_auth_rejects_burst_without_queueing_hashes() {
+    let lab = super::tests::Lab::new();
+    let gate = lab.server.auth.hashing.lock().await;
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..48 {
+        let server = lab.server.clone();
+        requests.spawn(async move {
+            verify(
+                &server,
+                "192.0.2.1".parse().unwrap(),
+                Zeroizing::new("a@one.test".into()),
+                Zeroizing::new("synthetic".into()),
+            )
+            .await
+        });
+    }
+    while let Some(result) = requests.join_next().await {
+        assert!(matches!(result.unwrap(), Err(Error::Busy)));
+    }
+    drop(gate);
+    assert!(lab.server.auth.failures.lock().unwrap().is_empty());
+}

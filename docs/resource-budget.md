@@ -110,3 +110,19 @@ The harness measures the Rust test process with wait4, including fixture
 setup, temporary storage, password hashing and TLS. These short lab runs
 leave sustained 10k-mailbox, maximum-message, slow-client and VPS load
 measurements open.
+
+## M5 load and saturation
+
+On Darwin 27.2.0 arm64 with rustc 1.100.1, the optimized test process
+peaked at 55.95 MiB and used 0.785 CPU seconds in the combined workload.
+The process includes fixture setup, both sides of verified TLS streams,
+SQLite, test buffers, and backup verification. An earlier run peaked at
+56.20 MiB. See the [measurement table](m5-evidence.md#load-and-recovery).
+These are short test processes. Measure steady-state memory, cgroup
+pressure, FD use and the full 24-hour workload separately on the VPS.
+
+A commit previously woke more IDLE sessions than the queue could hold.
+The 16-job queue remains bounded. Session refreshes wait up to two seconds
+for space. New writes receive immediate backpressure. Test coverage also
+includes two partial APPENDs exhausting heavy permits, cleanup on disconnect
+and 48 synthetic authentication requests against a held hash permit.

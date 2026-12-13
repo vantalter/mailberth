@@ -5,3 +5,9 @@
 *.pem
 *.bundle
 .DS_Store
+# Keep operator material and local test credentials out of commits.
+/config/local.toml
+*.key
+*.p12
+*.pfx
+*.der

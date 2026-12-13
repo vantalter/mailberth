@@ -21,7 +21,16 @@ pub struct Config {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Smtp {
-    pub inbound: Inbound,
+    pub inbound: Option<Inbound>,
+    pub submission: Option<SubmissionListeners>,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SubmissionListeners {
+    #[serde(default)]
+    pub implicit_tls_listen: Vec<std::net::SocketAddr>,
+    #[serde(default)]
+    pub starttls_listen: Vec<std::net::SocketAddr>,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -45,12 +54,24 @@ pub struct Server {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Storage {
+    #[serde(default = "queue_bytes")]
+    pub max_queue_bytes: i64,
+    #[serde(default = "queue_count")]
+    pub max_queue_recipients: i64,
+    #[serde(default = "history_days")]
+    pub queue_history_days: i64,
     pub mailbox_quota_bytes: i64,
     pub min_free_disk_bytes: u64,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[serde(default = "total_limit")]
+    pub max_connections_total: usize,
+    #[serde(default = "ip_limit")]
+    pub max_submission_connections: usize,
+    #[serde(default = "sender_limit")]
+    pub max_sender_recipients_per_minute: i64,
     #[serde(default = "header_limit")]
     pub max_header_bytes: usize,
     #[serde(default = "connection_limit")]
@@ -59,15 +80,53 @@ pub struct Limits {
     pub max_connections_per_ip: usize,
     #[serde(default = "heavy_limit")]
     pub max_active_message_operations: usize,
+    #[serde(default = "one")]
+    pub max_parallel_relay_jobs: usize,
+    #[serde(default = "one")]
+    pub max_parallel_password_hashes: usize,
     pub max_message_bytes: u64,
     pub max_recipients_per_message: usize,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Relay {
-    host: String,
-    port: u16,
-    tls: String,
+    pub host: String,
+    pub port: u16,
+    pub tls: String,
+    #[serde(default = "relay_timeout")]
+    pub timeout_seconds: u64,
+    pub ca_file: Option<PathBuf>,
+    pub username_file: Option<PathBuf>,
+    pub password_file: Option<PathBuf>,
+    #[serde(default = "sender_limit")]
+    pub max_recipients_per_minute: i64,
+    #[serde(default = "day_limit")]
+    pub max_recipients_per_day: i64,
+}
+
+fn one() -> usize {
+    1
+}
+fn relay_timeout() -> u64 {
+    180
+}
+fn total_limit() -> usize {
+    48
+}
+fn history_days() -> i64 {
+    30
+}
+fn queue_count() -> i64 {
+    1000
+}
+fn queue_bytes() -> i64 {
+    268435456
+}
+fn sender_limit() -> i64 {
+    10
+}
+fn day_limit() -> i64 {
+    250
 }
 
 fn header_limit() -> usize {
@@ -156,14 +215,44 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         domain(&self.server.hostname)?;
+        let mut binds = Vec::<std::net::SocketAddr>::new();
+        let mut tls = false;
         if let Some(smtp) = &self.smtp {
-            let inbound = &smtp.inbound;
-            if inbound.listen.is_empty()
-                || inbound.listen.len() > 8
-                || inbound.listen.iter().enumerate().any(|(i, a)| {
+            if let Some(inbound) = &smtp.inbound {
+                if inbound.listen.is_empty()
+                    || inbound
+                        .listen
+                        .iter()
+                        .any(|a| !a.ip().is_loopback() && !inbound.starttls)
+                {
+                    return Err(Error::Invalid(
+                        "invalid inbound listener or missing STARTTLS",
+                    ));
+                }
+                tls = inbound.starttls;
+                binds.extend(&inbound.listen);
+            }
+            if let Some(sub) = &smtp.submission {
+                if sub.implicit_tls_listen.is_empty() && sub.starttls_listen.is_empty()
+                    || sub
+                        .implicit_tls_listen
+                        .iter()
+                        .chain(&sub.starttls_listen)
+                        .any(|a| a.port() == 25)
+                {
+                    return Err(Error::Invalid(
+                        "submission requires separate TLS listeners away from port 25",
+                    ));
+                }
+                tls = true;
+                binds.extend(&sub.implicit_tls_listen);
+                binds.extend(&sub.starttls_listen);
+            }
+            if binds.is_empty()
+                || binds.len() > 8
+                || binds.iter().enumerate().any(|(i, a)| {
                     a.port() == 0
-                        || (!a.ip().is_loopback() && !inbound.starttls)
-                        || inbound.listen[..i].iter().any(|b| {
+                        || binds[..i].iter().any(|b| {
                             a.port() == b.port()
                                 && (a.ip() == b.ip()
                                     || a.ip().is_unspecified()
@@ -171,19 +260,28 @@ impl Config {
                         })
                 })
             {
-                return Err(Error::Invalid(
-                    "invalid or conflicting SMTP bind, STARTTLS required outside loopback",
-                ));
+                return Err(Error::Invalid("invalid or conflicting SMTP listeners"));
             }
-            if inbound.starttls != self.tls.is_some() {
-                return Err(Error::Invalid(
-                    "configure TLS certificate and key exactly when STARTTLS is enabled",
-                ));
-            }
-        } else if self.tls.is_some() {
-            return Err(Error::Invalid("TLS requires SMTP configuration"));
         }
-        if !(1..=262144).contains(&self.limits.max_header_bytes)
+        if tls != self.tls.is_some() {
+            return Err(Error::Invalid(
+                "configure TLS files for STARTTLS or submission",
+            ));
+        }
+        if !(1..=48).contains(&self.limits.max_connections_total)
+            || !(1..=48).contains(&self.limits.max_submission_connections)
+            || !(1..=100000).contains(&self.limits.max_sender_recipients_per_minute)
+            || !(1..=100000).contains(&self.storage.max_queue_recipients)
+            || self.storage.max_queue_bytes < 1
+            || !(1..=3650).contains(&self.storage.queue_history_days)
+        {
+            return Err(Error::Invalid(
+                "invalid queue, submission or connection limit",
+            ));
+        }
+        if self.limits.max_parallel_password_hashes != 1
+            || self.limits.max_parallel_relay_jobs != 1
+            || !(1..=262144).contains(&self.limits.max_header_bytes)
             || !(1..=48).contains(&self.limits.max_inbound_connections)
             || !(1..=48).contains(&self.limits.max_connections_per_ip)
             || !(1..=2).contains(&self.limits.max_active_message_operations)
@@ -216,7 +314,8 @@ impl Config {
                     .file_name()
                     .and_then(|s| s.to_str()),
                 Some(
-                    "instance.lock"
+                    "last-backup"
+                        | "instance.lock"
                         | "snapshot.lock"
                         | "mail.sqlite3"
                         | "mail.sqlite3-wal"
@@ -243,7 +342,11 @@ impl Config {
                 || !id
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+                || !(5..=240).contains(&relay.timeout_seconds)
                 || matches!(relay.port, 0 | 25)
+                || relay.username_file.is_some() != relay.password_file.is_some()
+                || !(1..=1000000).contains(&relay.max_recipients_per_day)
+                || !(1..=100000).contains(&relay.max_recipients_per_minute)
                 || !matches!(relay.tls.as_str(), "implicit" | "starttls-required")
             {
                 return Err(Error::Invalid(

@@ -22,9 +22,8 @@ Keep MX unchanged until all gates pass.
 Use the [README setup](../README.md#local-preview) with a short path, a
 private directory on a durable local filesystem and a dedicated unprivileged
 account. Protect the config and all parent directories from other writers.
-The example defaults to private administration. Unknown keys, queue
-settings and relay credentials are rejected. A relay
-profile only reserves a routing name. Use absolute paths, numeric byte
+The example defaults to private administration. Unknown keys are rejected. A relay
+profile without credentials reserves a routing name for local use. Use absolute paths, numeric byte
 counts and DNS hostnames. Restart after changes. Initialization refuses
 to overwrite an existing database. Run check-config after initialization.
 
@@ -98,7 +97,7 @@ disables, are rolled back. Reapply them before granting access. UIDVALIDITY
 changes for every restored folder. A fresh host lacks any high-water mark
 newer than the backup, so reset client caches on migration. Downtime lasts
 through copy and verification. The recovery point is the last good snapshot.
-No queue exists yet. M3 must introduce a new migration and hold restored jobs.
+Restore places unfinished jobs on hold. Follow the reconciliation steps below.
 
 Exit codes are 0 for success, 1 for internal or integrity failure, 2 for
 invalid arguments or settings, 3 for missing or disabled resources, 4 for
@@ -135,3 +134,75 @@ disposable TCP listener. No test needs external SMTP or provider credentials.
 On storage errors the sender should retry. Check the disk floor, quota,
 database health, active recipient identities and worker saturation. A lost
 reply after commit can cause duplicate mail on retry.
+
+## Submission and relay lab
+
+Back up before upgrading. On first exclusive open, M3 validates schema v1
+and migrates to v2 in one transaction. The old binary cannot open v2.
+Rollback requires restoring the pre-upgrade snapshot with the old binary
+and reconciling subsequent work. Keep listeners private throughout.
+
+1. In a private copy of [the example](../config/example.toml), enable
+   `[smtp.submission]` and `[tls]`. Prefer implicit TLS on 465. Use 587
+   with mandatory STARTTLS for compatibility. For an unprivileged test
+   process choose loopback ports 1465 and 1587. Use a lab certificate for
+   the configured hostname and protect the key with mode 0600.
+2. Provision the account domain with `--relay lab`. Authenticate with the
+   primary login. A send alias requires `--allow-send`. Local submission
+   works without upstream credentials. Remote submission needs an active
+   profile on the envelope sender's domain.
+3. For an isolated fake peer, set its hostname, port and TLS mode in
+   `[relay.lab]`. Use `implicit` or `starttls-required`. Port 25 is refused.
+   An explicit `ca_file` replaces bundled roots for this profile. Peer
+   hostname verification stays enabled. Each credential file must be an
+   owned private regular file with a single UTF-8 value of 1–256 bytes.
+   A trailing newline is allowed. Setting both paths activates the
+   background worker on restart, even with submission listeners off.
+4. Run `minimail_local doctor` before startup. It checks configuration,
+   file permissions, space, certificate, credentials and database health.
+   With the daemon running, `doctor --listeners` tests local TCP connections.
+   `doctor --domain example.test` explicitly queries DNS for MX and hostname
+   A/AAAA records. `doctor --relay lab` explicitly tests TLS and login
+   without sending MAIL. Use these options only with approved test peers
+   and an isolated resolver. External reachability, provider policies,
+   domain verification and SPF, DKIM and DMARC publication need separate
+   review. Restart after certificate renewal or credential changes.
+
+## Queue operations
+
+Run these commands over the private admin socket. Queue output contains
+addresses and message identifiers. Restrict access to operators.
+
+```sh
+minimail_local status --json
+minimail_local queue list --state deferred
+minimail_local queue inspect 42
+minimail_local queue retry 42
+```
+
+Queue IDs identify individual recipients. List returns up to 100 records,
+with `--after ID` for pagination. Queue timestamps use Unix milliseconds.
+Status reports ages in seconds, certificate and backup times in Unix
+seconds, and Linux RSS when available. The local backup marker records
+the last completed snapshot on this host. Check backup copies separately.
+Review low free space, an increasing WAL, repeated authentication failures,
+a certificate within 14 days of expiry, old backups and pending work older
+than one hour. Check the filesystem, backup schedule and provider limits
+before forcing retries. A 4xx reply or early disconnect schedules another
+attempt. Manual retry expedites only deferred work within the same budget.
+
+* For `paused`, verify the endpoint, TLS chain, login and account limits.
+  Correct the files, restart if needed, then run `queue resume lab`.
+* For `uncertain` or restored `held` recipients, check provider logs by
+  time, recipient and Message-ID. Reconcile usage after restore before
+  resuming paused profiles. Resuming leaves the individual holds intact.
+  Use `queue resolve-uncertain 42 --discard --confirm` to close without
+  sending. Only use `queue resolve-uncertain 42 --retry` after assessing
+  duplicate risk and before the original expiry. After expiry, close the
+  hold and coordinate any fresh submission with the sender.
+* A permanent failure, expiry or uncertain result records a local INBOX
+  notice. Check `pending_notices`, disk space, account access and quota if
+  notices stall. Free space or restore access and let maintenance retry.
+  No external failure message is generated. `accepted_by_relay` records
+  the provider's synchronous acceptance. Later bounces and final delivery
+  remain outside the server's knowledge.

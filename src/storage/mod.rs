@@ -1,4 +1,6 @@
 mod accounts;
+pub(crate) mod queue;
+pub(crate) use delivery::Submission;
 mod worker;
 pub(crate) use worker::Writer;
 pub mod backup;
@@ -16,9 +18,14 @@ use std::{
     time::Duration,
 };
 
-const MIGRATION: &str = include_str!("../../migrations/001-core.sql");
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../../migrations/001-core.sql"),
+    include_str!("../../migrations/002-relay.sql"),
+];
 
 pub struct Store {
+    metrics: std::sync::Arc<worker::Metrics>,
+    started: std::time::Instant,
     db: Connection,
     config: Config,
     _lock: File,
@@ -93,15 +100,22 @@ fn wal(db: &Connection) -> Result<()> {
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=1000;")?;
     Ok(())
 }
-fn schema(db: &Connection) -> Result<()> {
-    let valid: bool = db.query_row(
-        "SELECT count(*)=1 AND coalesce(min(version=1 AND checksum=?),0) FROM schema_migrations",
-        [Sha256::digest(MIGRATION).as_slice()],
-        |r| r.get(0),
-    )?;
-    // The migration log alone cannot detect a dropped index or a changed table.
+fn schema(db: &Connection) -> Result<usize> {
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(MIGRATION)?;
+    let mut versions =
+        db.prepare("SELECT version, checksum FROM schema_migrations ORDER BY version")?;
+    let mut log = versions.query([])?;
+    let mut applied = 0;
+    while let Some(row) = log.next()? {
+        let sql = MIGRATIONS.get(applied).ok_or(Error::Integrity)?;
+        if row.get::<_, i64>(0)? != applied as i64 + 1
+            || row.get::<_, Vec<u8>>(1)? != Sha256::digest(sql.as_bytes()).as_slice()
+        {
+            return Err(Error::Integrity);
+        }
+        expected.execute_batch(sql)?;
+        applied += 1;
+    }
     let sql = "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name";
     let mut live = db.prepare(sql)?;
     let mut reference = expected.prepare(sql)?;
@@ -113,13 +127,37 @@ fn schema(db: &Connection) -> Result<()> {
             return Err(Error::Integrity);
         }
     }
-    if !valid || rows.next()?.is_some() {
+    if applied == 0 || rows.next()?.is_some() {
         return Err(Error::Integrity);
     }
+    Ok(applied)
+}
+fn migrate(db: &mut Connection, applied: usize) -> Result<()> {
+    if applied == MIGRATIONS.len() {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+        tx.execute_batch(sql)?;
+        tx.execute(
+            "INSERT INTO schema_migrations VALUES(?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+            (index as i64 + 1, Sha256::digest(sql.as_bytes()).as_slice()),
+        )?;
+    }
+    schema(&tx)?;
+    tx.commit()?;
     Ok(())
 }
 fn health(db: &Connection, config: &Config) -> Result<()> {
-    schema(db)?;
+    if schema(db)? == 2 {
+        let mut ids =
+            db.prepare("SELECT DISTINCT relay_id FROM submissions WHERE completed_at IS NULL")?;
+        for id in ids.query_map([], |r| r.get::<_, String>(0))? {
+            if !config.relay.contains_key(&id?) {
+                return Err(Error::Invalid("unresolved queue references missing relay"));
+            }
+        }
+    }
     let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if check != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(Error::Integrity);
@@ -143,13 +181,7 @@ impl Store {
         config.space(1024 * 1024)?;
         let temp = tempfile::NamedTempFile::new_in(&config.server.data_dir)?;
         let mut db = connect(temp.path(), true)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(MIGRATION)?;
-        tx.execute(
-            "INSERT INTO schema_migrations VALUES(1,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
-            [Sha256::digest(MIGRATION).as_slice()],
-        )?;
-        tx.commit()?;
+        migrate(&mut db, 0)?;
         health(&db, config)?;
         wal(&db)?;
         db.close().map_err(|(_, e)| e)?;
@@ -163,16 +195,22 @@ impl Store {
         config.paths(false)?;
         config.space(0)?;
         crate::smtp::tls::load(config)?;
+        crate::relay::profiles(config)?;
         let _reader = snapshot_lock(config, false)?;
         health(&connect(&config.database(), false)?, config)
     }
     pub fn open(config: Config) -> Result<Self> {
         config.paths(false)?;
         let guard = lock(&config)?;
-        let db = connect(&config.database(), true)?;
+        let mut db = connect(&config.database(), true)?;
         health(&db, &config)?;
         wal(&db)?;
+        let applied = schema(&db)?;
+        migrate(&mut db, applied)?;
+        queue::recover(&mut db, queue::now(), true)?;
         Ok(Self {
+            metrics: Default::default(),
+            started: std::time::Instant::now(),
             db,
             config,
             _lock: guard,

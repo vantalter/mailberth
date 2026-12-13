@@ -35,6 +35,12 @@ impl Lab {
         let mut config: Config = toml::from_str(include_str!("../../config/example.toml")).unwrap();
         config.server.data_dir = dir.path().join("data");
         config.server.admin_socket = dir.path().join("run/admin.sock");
+        let credential = dir.path().join("fake-credential");
+        fs::write(&credential, b"synthetic").unwrap();
+        fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();
+        let relay = config.relay.get_mut("lab").unwrap();
+        relay.username_file = Some(credential.clone());
+        relay.password_file = Some(credential);
         Store::init(&config).unwrap();
         let mut store = Store::open(config.clone()).unwrap();
         store.add_domain("one.test", "lab").unwrap();
@@ -51,6 +57,7 @@ impl Lab {
             verifier: None,
             writer: Writer::start(store).unwrap(),
             heavy: Arc::new(Semaphore::new(2)),
+            auth: Default::default(),
             clients: Mutex::new(HashMap::new()),
         });
         Self {
@@ -76,10 +83,11 @@ impl Lab {
             key_file,
         });
         cfg.smtp = Some(Smtp {
-            inbound: Inbound {
+            submission: None,
+            inbound: Some(Inbound {
                 listen: vec!["127.0.0.1:2525".parse().unwrap()],
                 starttls: true,
-            },
+            }),
         });
         Store::check(cfg).unwrap();
         server.tls = tls::load(cfg).unwrap();
@@ -98,7 +106,7 @@ impl Lab {
         let (client, server) = UnixStream::pair().unwrap();
         let service = self.server.clone();
         tokio::spawn(async move {
-            let _ = session::serve(&service, PEER.parse().unwrap(), server).await;
+            let _ = session::serve(&service, PEER.parse().unwrap(), server, Mode::Inbound).await;
         });
         let mut client = Client(BufReader::new(Box::new(client)));
         client.send(b"", 220).await;
@@ -340,10 +348,17 @@ async fn limits_release_and_low_disk() {
     cfg.limits.max_inbound_connections = 2;
     cfg.storage.min_free_disk_bytes = u64::MAX;
     let ip = PEER.parse().unwrap();
-    let first = lab.server.reserve(ip).unwrap();
-    assert!(lab.server.reserve(ip).is_none());
-    let other = lab.server.reserve("192.0.2.2".parse().unwrap()).unwrap();
-    assert!(lab.server.reserve("192.0.2.3".parse().unwrap()).is_none());
+    let first = lab.server.reserve(ip, Mode::Inbound).unwrap();
+    assert!(lab.server.reserve(ip, Mode::Inbound).is_none());
+    let other = lab
+        .server
+        .reserve("192.0.2.2".parse().unwrap(), Mode::Inbound)
+        .unwrap();
+    assert!(
+        lab.server
+            .reserve("192.0.2.3".parse().unwrap(), Mode::Inbound)
+            .is_none()
+    );
     drop((first, other));
     assert!(lab.server.clients.lock().unwrap().is_empty());
     let mut c = lab.connect().await;
@@ -362,7 +377,7 @@ async fn tcp_listener_round_trip() {
     let lab = Lab::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(lab.server.clone().listen(listener));
+    let task = tokio::spawn(lab.server.clone().listen(listener, Mode::Inbound));
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let mut c = Client(BufReader::new(Box::new(tcp)));
     c.send(b"", 220).await;
@@ -372,6 +387,32 @@ async fn tcp_listener_round_trip() {
     c.send(b"QUIT\r\n", 221).await;
     assert_eq!(lab.count("messages"), 1);
     task.abort();
+    let mut lab = Lab::new();
+    let connector = lab.enable_tls();
+    for mode in [Mode::Implicit, Mode::StartTls] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(lab.server.clone().listen(listener, mode));
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut c = Client(BufReader::new(Box::new(tcp)));
+        if mode == Mode::StartTls {
+            c.send(b"", 220).await;
+            c.send(EHLO, 250).await;
+            c.send(b"STARTTLS\r\n", 220).await;
+        }
+        let tls = connector
+            .connect(HOST.try_into().unwrap(), c.0.into_inner())
+            .await
+            .unwrap();
+        let mut c = Client(BufReader::new(Box::new(tls)));
+        if mode == Mode::Implicit {
+            c.send(b"", 220).await;
+        }
+        c.send(EHLO, 250).await;
+        plain(&mut c).await;
+        c.send(b"QUIT\r\n", 221).await;
+        task.abort();
+    }
 }
 
 mod authentication {
@@ -510,10 +551,32 @@ async fn config_tls_and_untrusted_inputs() {
     assert!(Store::check(&config).is_err());
     config.server.hostname = HOST.into();
     let duplicate = "127.0.0.1:2525".parse().unwrap();
-    config.smtp.as_mut().unwrap().inbound.listen.push(duplicate);
+    config
+        .smtp
+        .as_mut()
+        .unwrap()
+        .inbound
+        .as_mut()
+        .unwrap()
+        .listen
+        .push(duplicate);
     assert!(config.validate().is_err());
-    config.smtp.as_mut().unwrap().inbound.listen = vec!["0.0.0.0:2525".parse().unwrap()];
-    config.smtp.as_mut().unwrap().inbound.starttls = false;
+    config
+        .smtp
+        .as_mut()
+        .unwrap()
+        .inbound
+        .as_mut()
+        .unwrap()
+        .listen = vec!["0.0.0.0:2525".parse().unwrap()];
+    config
+        .smtp
+        .as_mut()
+        .unwrap()
+        .inbound
+        .as_mut()
+        .unwrap()
+        .starttls = false;
     config.tls = None;
     assert!(config.validate().is_err());
     let key = &lab.server.config.tls.as_ref().unwrap().key_file;
@@ -617,4 +680,401 @@ async fn bounded_header_count_and_signature_budget() {
         c.closed().await;
     }
     assert_eq!(lab.count("messages"), 0);
+}
+
+const SEND: &[u8] = b"MAIL FROM:<a@one.test>\r\n";
+const REMOTE: &[u8] = b"RCPT TO:<Case+tag@EXTERNAL.test>\r\n";
+const SUBMITTED:&[u8]=b"From: \"Test, User\"\r\n <a@one.test>\r\nBcc: secret@one.test,\r\n hidden@one.test\r\nbCc: secret@external.test\r\nSubject: hello\r\n\r\n..dot\r\n.\r\n";
+
+impl Lab {
+    async fn submission(&self, connector: &TlsConnector, mode: Mode) -> Client {
+        let (client, server) = UnixStream::pair().unwrap();
+        let service = self.server.clone();
+        tokio::spawn(async move {
+            let _ = session::serve(&service, PEER.parse().unwrap(), server, mode).await;
+        });
+        let mut client = Client(BufReader::new(Box::new(client)));
+        if mode == Mode::StartTls {
+            client.send(b"", 220).await;
+            let caps = client.send(EHLO, 250).await;
+            assert!(caps.contains("STARTTLS") && !caps.contains("AUTH"));
+            client.send(b"AUTH LOGIN\r\n", 538).await;
+            client.send(SEND, 530).await;
+            client.send(b"STARTTLS\r\n", 220).await;
+        }
+        let tls = connector
+            .connect(HOST.try_into().unwrap(), client.0.into_inner())
+            .await
+            .unwrap();
+        let mut secure = Client(BufReader::new(Box::new(tls)));
+        if mode == Mode::Implicit {
+            secure.send(b"", 220).await;
+        }
+        secure.send(b"AUTH LOGIN\r\n", 503).await;
+        assert!(secure.send(EHLO, 250).await.contains("AUTH PLAIN LOGIN"));
+        secure.send(SEND, 530).await;
+        secure
+    }
+}
+async fn plain(c: &mut Client) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(b"\0a@one.test\0synthetic");
+    c.send(format!("AUTH PLAIN {data}\r\n").as_bytes(), 235)
+        .await;
+}
+
+#[tokio::test]
+async fn submission_mixed_atomic_and_private() {
+    let mut lab = Lab::new();
+    let connector = lab.enable_tls();
+    let mut c = lab.submission(&connector, Mode::Implicit).await;
+    plain(&mut c).await;
+    for sender in ["b@one.test", "alias@one.test", "nobody@external.test", ""] {
+        c.send(format!("MAIL FROM:<{sender}>\r\n").as_bytes(), 553)
+            .await;
+    }
+    for headers in [
+        "From: b@one.test",
+        "From: a@one.test\r\nSender: b@one.test",
+        "From: a@one.test, b@one.test",
+        "From: a@one.test\r\nFrom: a@one.test",
+        "From: a@one.test\r\nResent-To: b@one.test",
+        "From: a@one.test\r\nDate: invalid",
+        "From: a@one.test\r\nMessage-ID: <broken>",
+        "Subject: no author",
+    ] {
+        c.send(SEND, 250).await;
+        c.send(B, 250).await;
+        c.send(REMOTE, 250).await;
+        c.send(DATA, 354).await;
+        c.send(format!("{headers}\r\n\r\nx\r\n.\r\n").as_bytes(), 554)
+            .await;
+    }
+    assert_eq!(lab.count("messages"), 0);
+    c.send(SEND, 250).await;
+    c.send(b"RCPT TO:<missing@one.test>\r\n", 550).await;
+    c.send(B, 250).await;
+    c.send(REMOTE, 250).await;
+    c.send(REMOTE, 250).await;
+    c.send(DATA, 354).await;
+    c.send(SUBMITTED, 250).await;
+    assert_eq!(lab.count("messages"), 1);
+    assert_eq!(lab.count("mailbox_messages"), 1);
+    assert_eq!(
+        lab.count("queue_recipients WHERE recipient='Case+tag@external.test' AND state='pending'"),
+        1
+    );
+    let bytes = String::from_utf8(lab.bytes()).unwrap();
+    for needle in ["Date: ", "Message-ID: <", "ESMTPSA", "\r\n\r\n.dot\r\n"] {
+        assert!(bytes.contains(needle), "{bytes}");
+    }
+    for needle in ["bcc", "secret", "hidden", "external.test"] {
+        assert!(!bytes.to_lowercase().contains(needle));
+    }
+    lab.db
+        .execute(
+            "UPDATE accounts SET quota_bytes=1 WHERE login='b@one.test'",
+            [],
+        )
+        .unwrap();
+    c.send(SEND, 250).await;
+    c.send(B, 250).await;
+    c.send(REMOTE, 250).await;
+    c.send(DATA, 354).await;
+    c.send(SUBMITTED, 452).await;
+    assert_eq!(lab.count("queue_recipients"), 1);
+    lab.server
+        .writer
+        .run(|s| s.disable("a@one.test"))
+        .await
+        .unwrap();
+    c.send(SEND, 421).await;
+}
+
+#[tokio::test]
+async fn submission_starttls_login_and_send_alias() {
+    let mut lab = Lab::new();
+    let connector = lab.enable_tls();
+    lab.server
+        .writer
+        .run(|s| s.add_alias("send@one.test", "a@one.test", true))
+        .await
+        .unwrap();
+    let mut c = lab.submission(&connector, Mode::StartTls).await;
+    c.send(b"AUTH PLAIN\r\n", 334).await;
+    c.send(b"*\r\n", 501).await;
+    c.send(b"AUTH LOGIN\r\n", 334).await;
+    c.send(b"YUBvbmUudGVzdA==\r\n", 334).await;
+    c.send(b"c3ludGhldGlj\r\n", 235).await;
+    c.send(b"MAIL FROM:<send@one.test>\r\n", 250).await;
+    c.send(REMOTE, 250).await;
+    c.send(DATA, 354).await;
+    c.send(b"From: send@one.test\r\nSender: a@one.test\r\nMessage-ID: <id@one.test>\r\nDate: Wed, 1 Jan 2025 00:00:00 +0000\r\n\r\nx\r\n.\r\n",250).await;
+    assert_eq!(lab.count("mailbox_messages"), 0);
+    assert_eq!(
+        lab.count("submissions WHERE envelope_from='send@one.test' AND header_id='<id@one.test>'"),
+        1
+    );
+}
+
+async fn expect(io: &mut session::Channel, expected: &str) {
+    let mut line = String::new();
+    io.read_line(&mut line).await.unwrap();
+    assert_eq!(line, format!("{expected}\r\n"));
+}
+
+async fn fake_relay(
+    socket: UnixStream,
+    acceptor: tokio_rustls::TlsAcceptor,
+    implicit: bool,
+    final_reply: Option<&'static str>,
+    original: Vec<u8>,
+) {
+    let mut io: session::Channel = BufReader::new(Box::new(socket));
+    if !implicit {
+        session::reply(&mut io, "220 upstream.test").await.unwrap();
+        expect(&mut io, "EHLO mail.example.test").await;
+        session::reply(
+            &mut io,
+            "250-upstream.test\r\n250-AUTH LOGIN\r\n250 STARTTLS",
+        )
+        .await
+        .unwrap();
+        expect(&mut io, "STARTTLS").await;
+        session::reply(&mut io, "220 ready").await.unwrap();
+    }
+    let tls = acceptor.accept(io.into_inner()).await.unwrap();
+    let mut io: session::Channel = BufReader::new(Box::new(tls));
+    if implicit {
+        session::reply(&mut io, "220 upstream.test").await.unwrap();
+    }
+    expect(&mut io, "EHLO mail.example.test").await;
+    session::reply(&mut io, "250-upstream.test\r\n250 AUTH PLAIN")
+        .await
+        .unwrap();
+    expect(&mut io, "AUTH PLAIN AHN5bnRoZXRpYwBzeW50aGV0aWM=").await;
+    session::reply(&mut io, "235 ok").await.unwrap();
+    expect(&mut io, "MAIL FROM:<a@one.test>").await;
+    session::reply(&mut io, "250 ok").await.unwrap();
+    for _ in 0..3 {
+        let mut rcpt = String::new();
+        io.read_line(&mut rcpt).await.unwrap();
+        let code = match rcpt.trim_end() {
+            "RCPT TO:<Case+tag@external.test>" => "250 2.1.5 ok",
+            "RCPT TO:<later@external.test>" => "450 4.2.0 busy",
+            "RCPT TO:<never@external.test>" => "550 5.1.1 PRIVATE PROVIDER TEXT",
+            _ => panic!("unexpected recipient"),
+        };
+        session::reply(&mut io, code).await.unwrap();
+    }
+    expect(&mut io, "DATA").await;
+    session::reply(&mut io, "354 send").await.unwrap();
+    let mut body = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        assert_ne!(io.read_until(b'\n', &mut line).await.unwrap(), 0);
+        if line == b".\r\n" {
+            break;
+        }
+        if line.starts_with(b".") {
+            assert!(line.starts_with(b".."));
+            line.remove(0);
+        }
+        body.extend_from_slice(&line);
+    }
+    assert_eq!(body, original);
+    if let Some(r) = final_reply {
+        session::reply(&mut io, r).await.unwrap();
+    }
+}
+
+async fn relay_lab(implicit: bool) -> Lab {
+    let mut lab = Lab::new();
+    let connector = lab.enable_tls();
+    let cfg = &mut lab.settings().config;
+    let profile = cfg.relay.get_mut("lab").unwrap();
+    profile.host = HOST.into();
+    profile.ca_file = Some(cfg.tls.as_ref().unwrap().cert_file.clone());
+    if !implicit {
+        profile.tls = "starttls-required".into();
+    }
+    let mut c = lab.submission(&connector, Mode::Implicit).await;
+    plain(&mut c).await;
+    c.send(SEND, 250).await;
+    c.send(REMOTE, 250).await;
+    c.send(b"RCPT TO:<later@external.test>\r\n", 250).await;
+    c.send(b"RCPT TO:<never@external.test>\r\n", 250).await;
+    c.send(DATA, 354).await;
+    let mut message = SUBMITTED[..SUBMITTED.len() - 3].to_vec();
+    for _ in 0..100 {
+        message.extend_from_slice(format!("..{}\r\n", "x".repeat(810)).as_bytes());
+    }
+    message.extend_from_slice(b".\r\n");
+    c.send(&message, 250).await;
+    c.send(b"QUIT\r\n", 221).await;
+    lab
+}
+
+#[tokio::test]
+async fn relay_mixed_results_and_ambiguous_terminator() {
+    for (implicit, reply, state) in [
+        (false, Some("250 2.0.0 queued"), "accepted_by_relay"),
+        (true, None, "uncertain"),
+        (true, Some("451 4.3.0 busy"), "deferred"),
+        (false, Some("552 5.3.4 too big"), "permanent_failure"),
+    ] {
+        let lab = relay_lab(implicit).await;
+        let (client, server) = UnixStream::pair().unwrap();
+        let peer = fake_relay(
+            server,
+            lab.server.tls.clone().unwrap(),
+            implicit,
+            reply,
+            lab.bytes(),
+        );
+        let writer = &lab.server.writer;
+        let send = crate::relay::test_attempt(client, &lab.server.config, writer);
+        let (_, outcome) = timeout(Duration::from_secs(10), async { tokio::join!(peer, send) })
+            .await
+            .unwrap();
+        outcome.unwrap();
+        assert_eq!(lab.count(&format!("queue_recipients WHERE recipient LIKE 'Case%' AND rcpt_code=250 AND state='{state}'")),1);
+        assert_eq!(lab.count("queue_recipients WHERE recipient LIKE 'later%' AND state='deferred' AND last_code=450 AND next_attempt_at>updated_at"),1);
+        assert_eq!(lab.count("queue_recipients WHERE recipient LIKE 'never%' AND state='permanent_failure' AND enhanced_code='5.1.1'"),1);
+        let report = writer.run(|s| s.queue_list(None, None, 0)).await.unwrap();
+        assert!(!report.contains("PRIVATE"));
+        let n = if matches!(state, "uncertain" | "permanent_failure") {
+            2
+        } else {
+            1
+        };
+        for _ in 0..2 {
+            writer
+                .run(|s| s.maintain(crate::storage::queue::now()))
+                .await
+                .unwrap();
+            assert_eq!(lab.count("local_notices WHERE delivered_at IS NOT NULL"), n);
+            assert_eq!(lab.count("mailbox_messages"), n);
+        }
+        let retry = writer
+            .run(|s| s.claim(crate::storage::queue::now() + 360000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            retry.recipients.len(),
+            if state == "deferred" { 2 } else { 1 }
+        );
+        assert!(
+            retry
+                .recipients
+                .iter()
+                .all(|(_, a)| !a.starts_with("never"))
+        );
+        if state == "uncertain" {
+            assert!(writer.run(|s| s.decide(1, false, true)).await.is_err());
+            writer.run(|s| s.decide(1, true, false)).await.unwrap();
+            assert_eq!(lab.count("queue_recipients WHERE state='resolved'"), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn relay_forbids_downgrade_and_untrusted_certificate() {
+    for implicit in [true, false] {
+        let lab = relay_lab(implicit).await;
+        let mut config = lab.server.config.clone();
+        config.relay.get_mut("lab").unwrap().ca_file = None;
+        let (client, server) = UnixStream::pair().unwrap();
+        let peer = async {
+            if implicit {
+                assert!(
+                    lab.server
+                        .tls
+                        .as_ref()
+                        .unwrap()
+                        .accept(server)
+                        .await
+                        .is_err()
+                );
+            } else {
+                let mut io: session::Channel = BufReader::new(Box::new(server));
+                session::reply(&mut io, "220 ready").await.unwrap();
+                expect(&mut io, "EHLO mail.example.test").await;
+                session::reply(&mut io, "250-fake.test\r\n250 AUTH PLAIN")
+                    .await
+                    .unwrap();
+                assert_eq!(io.read_line(&mut String::new()).await.unwrap(), 0);
+            }
+        };
+        let writer = &lab.server.writer;
+        let send = crate::relay::test_attempt(client, &config, writer);
+        let (_, result) = timeout(Duration::from_secs(10), async { tokio::join!(peer, send) })
+            .await
+            .unwrap();
+        result.unwrap();
+        assert_eq!(lab.count("paused_relays"), 1);
+        assert_eq!(lab.count("queue_recipients WHERE state='deferred'"), 3);
+        assert!(
+            writer
+                .run(|s| s.claim(crate::storage::queue::now() + 360000))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        writer.run(|s| s.resume("lab")).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn submission_bad_password_and_throttle() {
+    let mut lab = Lab::new();
+    let connector = lab.enable_tls();
+    let mut c = lab.submission(&connector, Mode::Implicit).await;
+    c.send(b"AUTH PLAIN AGFAb25lLnRlc3QAd3Jvbmc=\r\n", 535)
+        .await;
+    c.send(b"AUTH PLAIN AGFAb25lLnRlc3QAd3Jvbmc=\r\n", 454)
+        .await;
+    c.send(SEND, 530).await;
+    assert_eq!(lab.count("messages"), 0);
+}
+
+#[tokio::test]
+async fn relay_rejected_login_pauses_before_mail() {
+    let lab = relay_lab(true).await;
+    let (client, server) = UnixStream::pair().unwrap();
+    let peer = async {
+        let tls = lab
+            .server
+            .tls
+            .as_ref()
+            .unwrap()
+            .accept(server)
+            .await
+            .unwrap();
+        let mut io: session::Channel = BufReader::new(Box::new(tls));
+        session::reply(&mut io, "220 ready").await.unwrap();
+        expect(&mut io, "EHLO mail.example.test").await;
+        session::reply(&mut io, "250-fake.test\r\n250 AUTH LOGIN")
+            .await
+            .unwrap();
+        expect(&mut io, "AUTH LOGIN").await;
+        session::reply(&mut io, "334 username").await.unwrap();
+        expect(&mut io, "c3ludGhldGlj").await;
+        session::reply(&mut io, "334 password").await.unwrap();
+        expect(&mut io, "c3ludGhldGlj").await;
+        session::reply(&mut io, "535 authentication failed")
+            .await
+            .unwrap();
+    };
+    let send = crate::relay::test_attempt(client, &lab.server.config, &lab.server.writer);
+    let (_, result) = timeout(Duration::from_secs(10), async { tokio::join!(peer, send) })
+        .await
+        .unwrap();
+    result.unwrap();
+    assert_eq!(
+        lab.count("paused_relays WHERE reason='relay authentication failed'"),
+        1
+    );
+    assert_eq!(lab.count("queue_recipients WHERE state='deferred'"), 3);
 }

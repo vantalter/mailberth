@@ -23,6 +23,23 @@ const RESPONSE_LIMIT: usize = 512 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Action {
+    Status,
+    Jobs {
+        state: Option<String>,
+        id: Option<i64>,
+        after: i64,
+    },
+    Retry {
+        i: i64,
+    },
+    Resolve {
+        i: i64,
+        retry: bool,
+        confirm: bool,
+    },
+    Resume {
+        relay: String,
+    },
     AddDomain {
         domain: String,
         relay: String,
@@ -124,6 +141,18 @@ fn execute(store: &Writer, socket: &mut UnixStream) -> Result<String> {
             let password =
                 std::str::from_utf8(&secret).map_err(|_| Error::Invalid("password encoding"))?;
             match action {
+                Action::Status => return store.status(),
+                Action::Jobs { state, id, after } => {
+                    return store.queue_list(state.as_deref(), id, after);
+                }
+                Action::Retry { i } => store.decide(i, false, true)?,
+                Action::Resolve { i, retry, confirm } => {
+                    if !retry && !confirm {
+                        return Err(Error::Invalid("confirm discard"));
+                    }
+                    store.decide(i, true, retry)?;
+                }
+                Action::Resume { relay } => store.resume(&relay)?,
                 Action::AddDomain { domain, relay } => store.add_domain(&domain, &relay)?,
                 Action::Domains => return store.list(false),
                 Action::AddUser { login } => store.add_user(&login, password)?,
@@ -162,6 +191,52 @@ fn handle(store: &Writer, mut socket: UnixStream) -> Result<()> {
         RESPONSE_LIMIT,
     )
 }
+pub fn doctor(
+    config: &Config,
+    domain: Option<&str>,
+    relay: Option<&str>,
+    listeners: bool,
+) -> Result<()> {
+    Store::check(config)?;
+    println!("Config, disk reserve, file permissions and database checks passed");
+    if let Some(expiry) = crate::smtp::tls::expiration(config)? {
+        let days = (expiry - chrono::Utc::now().timestamp()) / 86400;
+        println!("TLS hostname and key verified, {days} days to leaf expiry");
+        if days <= 14 {
+            eprintln!("Renew the TLS certificate soon");
+        }
+    }
+    if listeners && let Some(s) = &config.smtp {
+        let mut addrs = Vec::new();
+        if let Some(i) = &s.inbound {
+            addrs.extend_from_slice(&i.listen);
+        }
+        if let Some(sub) = &s.submission {
+            addrs.extend_from_slice(&sub.implicit_tls_listen);
+            addrs.extend_from_slice(&sub.starttls_listen);
+        }
+        for mut addr in addrs {
+            if addr.ip().is_unspecified() {
+                addr.set_ip(if addr.is_ipv4() {
+                    std::net::Ipv4Addr::LOCALHOST.into()
+                } else {
+                    std::net::Ipv6Addr::LOCALHOST.into()
+                });
+            }
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+            println!("Local TCP connection to {addr} succeeded, external reachability unverified");
+        }
+    }
+    if let Some(domain) = domain {
+        crate::smtp::check_dns(config, domain)?;
+    }
+    if let Some(id) = relay {
+        crate::relay::probe(config, id)?;
+        println!("Relay TLS and login passed, no message submitted");
+    }
+    Ok(())
+}
+
 pub fn serve(config: Config) -> Result<()> {
     let path = config.server.admin_socket.clone();
     let store = Writer::start(Store::open(config.clone())?)?;

@@ -10,14 +10,15 @@ use std::{fs, io::Read, os::unix::fs::MetadataExt, path::Path, sync::Arc};
 use tokio_rustls::TlsAcceptor;
 use zeroize::Zeroizing;
 
-fn read(path: &Path, secret: bool) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn read(path: &Path, secret: bool) -> Result<Zeroizing<Vec<u8>>> {
     let info = path.symlink_metadata()?;
     if !path.is_absolute()
         || !info.is_file()
+        || (secret && info.uid() != rustix::process::geteuid().as_raw())
         || info.mode() & if secret { 0o077 } else { 0o022 } != 0
     {
         return Err(Error::Invalid(
-            "use absolute TLS paths to regular files, private key mode 0600",
+            "use absolute regular file paths and owned 0600 secrets",
         ));
     }
     let mut bytes = Zeroizing::new(Vec::new());
@@ -57,4 +58,17 @@ pub(crate) fn load(config: &Config) -> Result<Option<TlsAcceptor>> {
     .with_single_cert(chain, key)
     .map_err(|_| invalid())?;
     Ok(Some(TlsAcceptor::from(Arc::new(server))))
+}
+
+pub(crate) fn expiration(config: &Config) -> Result<Option<i64>> {
+    let Some(files) = &config.tls else {
+        return Ok(None);
+    };
+    let invalid = || Error::Invalid("certificate expiration");
+    let cert = CertificateDer::pem_slice_iter(&read(&files.cert_file, false)?)
+        .next()
+        .ok_or_else(invalid)?
+        .map_err(|_| invalid())?;
+    let (_, leaf) = x509_parser::parse_x509_certificate(&cert).map_err(|_| invalid())?;
+    Ok(Some(leaf.validity().not_after.timestamp()))
 }

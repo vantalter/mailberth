@@ -124,6 +124,9 @@ impl Store {
             .then_some((id, generation)))
     }
 
+    pub(crate) fn session_valid(&self, session: (i64, i64)) -> Result<bool> {
+        Ok(self.db.prepare("SELECT 1 FROM accounts a JOIN domains d ON d.id=a.domain_id WHERE a.id=? AND a.auth_generation=? AND a.enabled=1 AND d.enabled=1")?.exists(session)?)
+    }
     pub fn can_send(&self, session: (i64, i64), sender: &str) -> Result<bool> {
         Ok(self
             .db

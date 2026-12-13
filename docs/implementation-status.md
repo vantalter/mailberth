@@ -65,6 +65,28 @@ Formatting, strict Clippy and a Linux x86_64 musl cross-build passed.
 Remote CI, native Linux, live DNS, public reachability and provider trials
 are unverified. No live mail sent. No public deployment approval.
 
-Next is M3 authenticated submission and the persistent relay queue.
-Preserve the acceptance transaction boundary, introduce restored-job
-holds and test ambiguous DATA outcomes against isolated peers.
+## M3 authenticated submission and relay — isolated developer preview
+
+Submission supports implicit TLS and mandatory STARTTLS, PLAIN and LOGIN,
+account and send-alias authorization, Bcc removal and atomic local plus
+remote acceptance. Schema v2 adds a persistent recipient queue, budget
+reservations, fenced leases, a pre-terminator barrier, local notices and
+restore holds. The relay worker connects only to configured profiles.
+See [operations](operations.md#submission-and-relay-lab) for setup,
+doctor, status, queue inspection and manual resolution.
+
+Local macOS arm64 evidence from the locked suite and isolated lab follows.
+
+| Check | Result |
+|---|---|
+| Submission transcripts | Verified TLS, fresh EHLO, login and throttling, alias ACLs, invalid author and date rejection, folded Bcc removal, quota rollback and revoked sessions |
+| Fake relay | Both TLS modes, missing upgrade, untrusted certificate, failed login, mixed 250/450/550 RCPT, multi-chunk dot transparency, final 2xx/4xx/5xx and lost final reply |
+| SQLite restart and recovery | SIGKILL before the barrier returned work to pending. SIGKILL after the barrier held it uncertain. Tests covered stale tokens, persisted budgets, capacity, blocked and idempotent notices, expiry, garbage collection, v1 upgrade and restored holds. |
+| Tooling | 36 default tests passed. Formatting, strict Clippy and an x86_64 Linux musl cross-build passed. Local CLI doctor ran on a disposable database. |
+
+The two opt-in tests for TCP and named Unix socket listeners hit sandbox
+permission errors when explicitly run. CI must still exercise those binds.
+Connected Unix socket pairs exercised the TLS protocols here. No real
+provider login, live mail, public DNS validation, native Linux run or
+remote CI. Real client interoperability and load testing remain open.
+The next milestone is M4 native IMAP. Public release gates remain open.

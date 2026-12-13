@@ -1,7 +1,8 @@
 # minimaild
 
 Experimental Rust mail server for multiple domains on one small Linux host.
-Inbound SMTP is opt-in. External delivery, submission and IMAP are disabled.
+Inbound SMTP, authenticated submission and relay delivery are opt-in.
+IMAP is planned for M4.
 **Use synthetic test mail only. Keep this preview off the public internet.**
 
 Run `cargo run --locked -- --help`, `cargo test --locked` and
@@ -31,6 +32,6 @@ target/debug/minimaild --config "$work/config.toml" check-config
 On a host that permits filesystem Unix sockets, run the admin service and
 provision accounts as described in [operations](docs/operations.md).
 The example leaves SMTP off. See the [inbound lab](docs/operations.md#inbound-smtp-lab)
-to enable it. Run `cargo test --locked -- --include-ignored` on a host
+and [submission lab](docs/operations.md#submission-and-relay-lab) for setup. Run `cargo test --locked -- --include-ignored` on a host
 that permits Unix and loopback TCP binds for both listener tests. See the
 [protocol matrix](docs/protocol-support.md) for current limitations.

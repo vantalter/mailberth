@@ -1225,6 +1225,7 @@ dependencies = [
  "idna",
  "imap-codec",
  "mail-auth",
+ "mail-parser",
  "mail-send",
  "rcgen",
  "rpassword",
@@ -1240,6 +1241,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
+ "webpki-roots",
  "x509-parser",
  "zeroize",
 ]

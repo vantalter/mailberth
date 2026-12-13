@@ -49,3 +49,24 @@ query and up to 16 active requests. Authentication has an eight-second
 aggregate deadline. The library limits SPF to ten DNS-querying terms
 and DMARC to eight queries per tree walk. These are protocol bounds,
 not an exact cap on DNS packets. No load or VPS measurements for M2 yet.
+
+## M3 budgets
+
+The default connection caps are 48 total, 12 inbound and 8 submission,
+with 8 per IP shared across listeners. Two simultaneous DATA operations,
+one password hash and one relay job bound expensive work. Authentication
+responses are capped at 2048 wire bytes. The throttle retains up to
+4096 IP and login entries for ten minutes with increasing delays.
+
+Defaults allow ten envelope recipients per account per UTC minute, 1000
+active remote recipients and 256 MiB of referenced queue data. Each
+message counts once toward queue bytes. Each relay reserves ten recipient
+attempts per UTC minute and 250 per UTC day by default. Provider windows
+may differ. Reservations survive restarts and are never refunded.
+A job has a five-minute lease and a 180-second total timeout, configurable
+from 5 to 240 seconds. Retry delays are 5, 15, 60 and 240 minutes with
+up to 10 percent downward jitter. Automatic retry ends after four days.
+Metadata retention defaults to 30 days after completion. Pending notices
+hold the payload until safe, with 64 KiB of extra space per account for
+notice delivery. The worker reads 64 KiB chunks and bounds reply lines
+to 512 bytes with at most 64 lines per reply. VPS load testing remains open.

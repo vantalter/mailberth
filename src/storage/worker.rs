@@ -1,15 +1,27 @@
 //! The only writer. Enqueue without waiting for space, and never give a
 //! network stream to a database operation.
 use super::{Error, Result, Store};
+use std::sync::{Arc, atomic::AtomicUsize};
 use tokio::sync::{mpsc, oneshot};
 
 type Job = Box<dyn FnOnce(&mut Store) + Send>;
 
+#[derive(Default)]
+pub(crate) struct Metrics {
+    pub inbound: AtomicUsize,
+    pub submission: AtomicUsize,
+    pub auth_failures: AtomicUsize,
+    pub active: AtomicUsize,
+    pub accepted: AtomicUsize,
+    pub rejected: AtomicUsize,
+    pub deferred: AtomicUsize,
+}
 #[derive(Clone)]
-pub(crate) struct Writer(mpsc::Sender<Job>);
+pub(crate) struct Writer(mpsc::Sender<Job>, pub Arc<Metrics>);
 
 impl Writer {
     pub fn start(mut store: Store) -> Result<Self> {
+        let metrics = store.metrics.clone();
         let (tx, mut rx) = mpsc::channel::<Job>(16);
         std::thread::Builder::new()
             .name("mail-sqlite".into())
@@ -18,7 +30,7 @@ impl Writer {
                     job(&mut store);
                 }
             })?;
-        Ok(Self(tx))
+        Ok(Self(tx, metrics))
     }
 
     pub fn enqueue<T: Send + 'static>(

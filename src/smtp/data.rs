@@ -172,11 +172,23 @@ pub(super) async fn deliver(
     trace: Trace,
     recipients: Vec<String>,
     eight_bit: bool,
+    mut submission: Option<crate::storage::Submission>,
 ) -> io::Result<bool> {
     let Ok(permit) = server.heavy.clone().try_acquire_owned() else {
         reply(io, "452 4.3.2 Too many active messages").await?;
         return Ok(true);
     };
+    use std::sync::atomic::Ordering::Relaxed;
+    struct Operation<'a>(&'a std::sync::atomic::AtomicUsize);
+    impl Drop for Operation<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Relaxed);
+        }
+    }
+    let metrics = &server.writer.1;
+    metrics.active.fetch_add(1, Relaxed);
+    let _active = Operation(&metrics.active);
+    let inbound = submission.is_none();
     let cfg = server.config.clone();
     let file = spawn_blocking(move || -> Result<File> {
         cfg.space(cfg.limits.max_message_bytes)?;
@@ -200,25 +212,72 @@ pub(super) async fn deliver(
                 Ok(Err(msg)) => msg,
                 _ => "421 4.4.2 DATA timeout",
             };
+            if inbound {
+                let counter = if code.starts_with('5') {
+                    &metrics.rejected
+                } else {
+                    &metrics.deferred
+                };
+                counter.fetch_add(1, Relaxed);
+            }
             reply(io, code).await?;
             return Ok(false);
         }
     };
     let service = server.clone();
-    let prepared = spawn_blocking(move || prepare(stage, &service, trace)).await;
-    let Ok(Ok((prefix, body, id))) = prepared else {
-        reply(io, TEMP).await?;
-        return Ok(true);
+    let prepared = spawn_blocking(move || -> Result<_> {
+        let (prefix, body, id) = if let Some(sub) = submission.as_mut() {
+            let mut random = [0u8; 16];
+            getrandom::fill(&mut random).map_err(|_| Error::Busy)?;
+            let id = format!("{:032x}", u128::from_be_bytes(random));
+            let date = chrono::Utc::now().to_rfc2822();
+            let host = &service.hostname;
+            let mut prefix =
+                format!("Received: by {host} with ESMTPSA id {id};\r\n\t{date}\r\n").into_bytes();
+            prefix.extend(super::submission::headers(
+                sub,
+                &stage.headers,
+                host,
+                &id,
+                &date,
+            )?);
+            (prefix, stage.body, id)
+        } else {
+            prepare(stage, &service, trace)?
+        };
+        Ok((prefix, body, id, submission))
+    })
+    .await;
+    let (prefix, body, id, submission) = match prepared {
+        Ok(Ok(v)) => v,
+        Ok(Err(Error::Auth)) => {
+            reply(io, "554 5.6.0 Invalid submission headers").await?;
+            return Ok(true);
+        }
+        _ => {
+            reply(io, TEMP).await?;
+            return Ok(true);
+        }
     };
     let result = server
         .writer
         .run(move |store| {
             let _permit = permit;
-            store.accept_staged(recipients, prefix, body)
+            store.accept_staged(recipients, prefix, body, submission)
         })
         .await;
+    if inbound {
+        let counter = if result.is_ok() {
+            &metrics.accepted
+        } else {
+            &metrics.deferred
+        };
+        counter.fetch_add(1, Relaxed);
+    }
     match result {
         Ok(_) => reply(io, &format!("250 2.0.0 Accepted id {id}")).await?,
+        Err(Error::Auth) => reply(io, "554 5.7.1 Sender denied").await?,
+        Err(Error::Busy) => reply(io, "451 4.3.2 Submission temporarily unavailable").await?,
         Err(Error::Quota) => reply(io, "452 4.2.2 Mailbox quota exceeded").await?,
         Err(Error::Space) => reply(io, DISK).await?,
         Err(_) => reply(io, TEMP).await?,

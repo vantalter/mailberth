@@ -148,6 +148,17 @@ pub fn create(config: &Config, output: &Path) -> Result<()> {
     temp.persist_noclobber(output).map_err(|e| e.error)?;
     sum.persist_noclobber(manifest).map_err(|e| e.error)?;
     File::open(dir)?.sync_all()?;
+    // Advisory timestamp only. Never invalidate a completed snapshot if
+    // the status marker cannot be refreshed.
+    if NamedTempFile::new_in(&config.server.data_dir)
+        .and_then(|f| {
+            f.persist(config.server.data_dir.join("last-backup"))
+                .map_err(|e| e.error)
+        })
+        .is_err()
+    {
+        eprintln!("Backup completed, timestamp unavailable");
+    }
     Ok(())
 }
 fn expected(input: &Path) -> Result<String> {
@@ -185,6 +196,8 @@ pub fn restore(config: &Config, input: &Path) -> Result<Option<PathBuf>> {
     }
     let mut db = connect(temp.path(), true)?;
     verify_content(&db)?;
+    let applied = schema(&db)?;
+    super::migrate(&mut db, applied)?;
     health(&db, config)?;
     let previous = if live.try_exists()? {
         let old = connect(&live, true)?;
@@ -199,6 +212,10 @@ pub fn restore(config: &Config, input: &Path) -> Result<Option<PathBuf>> {
     };
     no_sidecars(&live)?;
     let tx = db.transaction()?;
+    tx.execute_batch("UPDATE queue_recipients SET state='held',lease_token=NULL,lease_until=NULL,smtp_phase='restored'
+        WHERE state IN ('pending','leased','transmitting','deferred','uncertain');
+        INSERT OR REPLACE INTO paused_relays SELECT DISTINCT relay_id,'restore: reconcile provider budget',
+        CAST(unixepoch('subsec')*1000 AS INTEGER) FROM submissions WHERE completed_at IS NULL;")?;
     // Start above both known high-water marks and the current epoch in seconds.
     tx.execute(
         "UPDATE uid_counter SET high=max(high,?,unixepoch())",

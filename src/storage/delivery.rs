@@ -7,6 +7,15 @@ use std::{
     io::{Read, Seek, Write},
 };
 
+pub(crate) struct Submission {
+    pub session: (i64, i64),
+    pub from: String,
+    pub authors: Vec<String>,
+    pub header_id: String,
+    pub remote: Vec<String>,
+    pub eight_bit: bool,
+}
+
 #[derive(Debug)]
 pub struct Delivery {
     pub message_id: i64,
@@ -75,7 +84,7 @@ impl Store {
         if size == 0 {
             return Err(Error::Invalid("empty message"));
         }
-        self.accept_staged(recipients, Vec::new(), stage)
+        self.accept_staged(recipients, Vec::new(), stage, None)
     }
 
     /// Only privately staged files may reach the writer. The prefix contains
@@ -85,9 +94,10 @@ impl Store {
         recipients: Vec<String>,
         prefix: Vec<u8>,
         mut body: std::fs::File,
+        submission: Option<Submission>,
     ) -> Result<Delivery> {
-        if recipients.is_empty() || recipients.len() > self.config.limits.max_recipients_per_message
-        {
+        let count = recipients.len() + submission.as_ref().map_or(0, |s| s.remote.len());
+        if count == 0 || count > self.config.limits.max_recipients_per_message {
             return Err(Error::Invalid("recipient count"));
         }
         let size = body
@@ -144,22 +154,17 @@ impl Store {
             remaining -= len as u64;
         }
         for mailbox in targets.values() {
-            let (uid, version): (i64, i64) = tx
-                .query_row(
-                    "UPDATE mailboxes SET uidnext=uidnext+1,change_version=change_version+1
-                WHERE id=? AND uidnext<4294967295 RETURNING uidnext-1,change_version",
-                    [mailbox],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(|e| {
-                    if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
-                        Error::Integrity
-                    } else {
-                        e.into()
-                    }
-                })?;
-            tx.execute("INSERT INTO mailbox_messages(mailbox_id,uid,message_id,internal_date,change_version)
-                VALUES(?,?,?,?,?)",(mailbox,uid,message_id,date,version))?;
+            membership(&tx, *mailbox, message_id, date)?;
+        }
+        if let Some(sub) = submission {
+            super::queue::enqueue(
+                &tx,
+                &self.config,
+                sub,
+                message_id,
+                size as i64,
+                count as i64,
+            )?;
         }
         #[cfg(test)]
         super::tests::crash_point("before");
@@ -171,4 +176,27 @@ impl Store {
             delivered_local: targets.len(),
         })
     }
+}
+
+pub(super) fn membership(tx: &Connection, mailbox: i64, message_id: i64, date: i64) -> Result<i64> {
+    let (uid, version): (i64, i64) = tx
+        .query_row(
+            "UPDATE mailboxes SET uidnext=uidnext+1,change_version=change_version+1
+                WHERE id=? AND uidnext<4294967295 RETURNING uidnext-1,change_version",
+            [mailbox],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| {
+            if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+                Error::Integrity
+            } else {
+                e.into()
+            }
+        })?;
+    tx.execute(
+        "INSERT INTO mailbox_messages(mailbox_id,uid,message_id,internal_date,change_version)
+                VALUES(?,?,?,?,?)",
+        (mailbox, uid, message_id, date, version),
+    )?;
+    Ok(uid)
 }

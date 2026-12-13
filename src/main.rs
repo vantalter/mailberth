@@ -26,7 +26,23 @@ enum Command {
     Init,
     /// Validate settings and the initialized database.
     CheckConfig,
-    /// Run private administration and any configured inbound SMTP listeners.
+    /// Check local storage and TLS. DNS and relay login are explicit opt-ins.
+    Doctor {
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long)]
+        relay: Option<String>,
+        #[arg(long)]
+        listeners: bool,
+    },
+    /// Report live sessions, queue states, budgets and pending notices.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(subcommand)]
+    Queue(Queue),
+    /// Run private administration, SMTP listeners and the relay worker.
     Serve,
     #[command(subcommand)]
     Domain(Domain),
@@ -44,6 +60,36 @@ enum Command {
         offline: bool,
         #[arg(long, required = true)]
         confirm: bool,
+    },
+}
+#[derive(Subcommand)]
+enum Queue {
+    List {
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
+    Inspect {
+        id: i64,
+    },
+    /// Expedite a deferred recipient within normal budget limits.
+    Retry {
+        id: i64,
+    },
+    /// Review provider logs first. Retry risks duplicate delivery.
+    ResolveUncertain {
+        id: i64,
+        #[arg(long, conflicts_with = "discard", required_unless_present = "discard")]
+        retry: bool,
+        #[arg(long, requires = "confirm")]
+        discard: bool,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Re-enable a paused profile after checking credentials and usage.
+    Resume {
+        relay: String,
     },
 }
 #[derive(Subcommand)]
@@ -120,6 +166,11 @@ fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Init => Store::init(&config)?,
         Command::CheckConfig => Store::check(&config)?,
+        Command::Doctor {
+            domain,
+            relay,
+            listeners,
+        } => admin::doctor(&config, domain.as_deref(), relay.as_deref(), listeners)?,
         Command::Serve => admin::serve(config)?,
         Command::Backup(Backup::Create { output }) => {
             backup::create(&config, &std::path::absolute(output)?)?
@@ -132,6 +183,28 @@ fn run(cli: Cli) -> Result<u8> {
         command => {
             let mut password = Zeroizing::new(String::new());
             let action = match command {
+                Command::Status { .. } => Action::Status,
+                Command::Queue(op) => match op {
+                    Queue::List { state, after } => Action::Jobs {
+                        state,
+                        id: None,
+                        after,
+                    },
+                    Queue::Inspect { id } => Action::Jobs {
+                        state: None,
+                        id: Some(id),
+                        after: 0,
+                    },
+                    Queue::Retry { id } => Action::Retry { i: id },
+                    Queue::ResolveUncertain {
+                        id, retry, confirm, ..
+                    } => Action::Resolve {
+                        i: id,
+                        retry,
+                        confirm,
+                    },
+                    Queue::Resume { relay } => Action::Resume { relay },
+                },
                 Command::Domain(Domain::Add { domain, relay }) => {
                     Action::AddDomain { domain, relay }
                 }

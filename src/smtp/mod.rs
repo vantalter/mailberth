@@ -1,8 +1,9 @@
-//! SMTP receive only. No authentication, forwarding or outbound connections to MXs.
+//! Separate inbound and authenticated submission listeners.
 mod auth;
-mod codec;
+pub(crate) mod codec;
 mod data;
-mod session;
+pub(crate) mod session;
+mod submission;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tls;
@@ -20,6 +21,13 @@ use std::{
 };
 use tokio::{net::TcpListener, runtime::Runtime, sync::Semaphore};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Inbound,
+    Implicit,
+    StartTls,
+}
+
 struct Server {
     config: Config,
     hostname: String,
@@ -27,12 +35,16 @@ struct Server {
     verifier: Option<mail_auth::MessageAuthenticator>,
     writer: Writer,
     heavy: Arc<Semaphore>,
-    clients: Mutex<HashMap<IpAddr, usize>>,
+    clients: Mutex<HashMap<(IpAddr, bool), usize>>,
+    auth: submission::Throttle,
 }
 
-struct Slot(Arc<Server>, IpAddr);
+struct Slot(Arc<Server>, (IpAddr, bool));
 impl Drop for Slot {
     fn drop(&mut self) {
+        self.0
+            .track(self.1.1)
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut clients) = self.0.clients.lock()
             && let Some(count) = clients.get_mut(&self.1)
         {
@@ -45,17 +57,44 @@ impl Drop for Slot {
 }
 
 impl Server {
-    fn reserve(self: &Arc<Self>, ip: IpAddr) -> Option<Slot> {
+    fn track(&self, inbound: bool) -> &std::sync::atomic::AtomicUsize {
+        if inbound {
+            &self.writer.1.inbound
+        } else {
+            &self.writer.1.submission
+        }
+    }
+    fn reserve(self: &Arc<Self>, ip: IpAddr, mode: Mode) -> Option<Slot> {
         let mut clients = self.clients.lock().ok()?;
-        if clients.values().sum::<usize>() >= self.config.limits.max_inbound_connections
-            || clients.get(&ip).copied().unwrap_or(0) >= self.config.limits.max_connections_per_ip
+        let limits = &self.config.limits;
+        let inbound = mode == Mode::Inbound;
+        let cap = if inbound {
+            limits.max_inbound_connections
+        } else {
+            limits.max_submission_connections
+        };
+        if clients.values().sum::<usize>() >= limits.max_connections_total
+            || clients
+                .iter()
+                .filter(|((_, kind), _)| *kind == inbound)
+                .map(|(_, n)| n)
+                .sum::<usize>()
+                >= cap
+            || clients
+                .iter()
+                .filter(|((addr, _), _)| *addr == ip)
+                .map(|(_, n)| n)
+                .sum::<usize>()
+                >= limits.max_connections_per_ip
         {
             return None;
         }
-        *clients.entry(ip).or_default() += 1;
-        Some(Slot(self.clone(), ip))
+        *clients.entry((ip, inbound)).or_default() += 1;
+        self.track(inbound)
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Slot(self.clone(), (ip, inbound)))
     }
-    async fn listen(self: Arc<Self>, listener: TcpListener) {
+    async fn listen(self: Arc<Self>, listener: TcpListener, mode: Mode) {
         loop {
             let Ok((socket, peer)) = listener.accept().await else {
                 eprintln!("SMTP accept failed");
@@ -63,21 +102,21 @@ impl Server {
                 continue;
             };
             let ip = peer.ip().to_canonical();
-            let Some(slot) = self.reserve(ip) else {
-                let _ = socket.try_write(b"421 4.3.2 Too many connections\r\n");
+            let Some(slot) = self.reserve(ip, mode) else {
+                if mode != Mode::Implicit {
+                    let _ = socket.try_write(b"421 4.3.2 Too many connections\r\n");
+                }
                 continue;
             };
             tokio::spawn(async move {
-                let _ = session::serve(&slot.0, ip, socket).await;
+                let _ = session::serve(&slot.0, ip, socket, mode).await;
             });
         }
     }
 }
 
 pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
-    let Some(smtp) = &config.smtp else {
-        return Ok(None);
-    };
+    let profiles = crate::relay::profiles(&config)?;
     let tls = tls::load(&config)?;
     let hostname = domain(&config.server.hostname)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -87,13 +126,31 @@ pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
         .build()?;
     let guard = runtime.enter();
     let mut listeners = Vec::new();
-    for addr in &smtp.inbound.listen {
-        let socket = std::net::TcpListener::bind(addr)?;
-        socket.set_nonblocking(true)?;
-        listeners.push(TcpListener::from_std(socket)?);
+    let mut bind = |addrs: &[std::net::SocketAddr], mode: Mode| -> Result<()> {
+        for addr in addrs {
+            let socket = std::net::TcpListener::bind(addr)?;
+            socket.set_nonblocking(true)?;
+            listeners.push((TcpListener::from_std(socket)?, mode));
+        }
+        Ok(())
+    };
+    if let Some(smtp) = &config.smtp {
+        if let Some(input) = &smtp.inbound {
+            bind(&input.listen, Mode::Inbound)?;
+        }
+        if let Some(sub) = &smtp.submission {
+            bind(&sub.implicit_tls_listen, Mode::Implicit)?;
+            bind(&sub.starttls_listen, Mode::StartTls)?;
+        }
     }
-    let verifier = auth::resolver();
-    if verifier.is_none() {
+    runtime.spawn(crate::relay::worker(
+        writer.clone(),
+        profiles,
+        hostname.clone(),
+    ));
+    let inbound = config.smtp.as_ref().is_some_and(|s| s.inbound.is_some());
+    let verifier = inbound.then(auth::resolver).flatten();
+    if inbound && verifier.is_none() {
         eprintln!("SMTP DNS verifier unavailable, tagging temperror");
     }
     let server = Arc::new(Server {
@@ -102,12 +159,42 @@ pub(crate) fn start(config: Config, writer: Writer) -> Result<Option<Runtime>> {
         verifier,
         writer,
         heavy: Arc::new(Semaphore::new(config.limits.max_active_message_operations)),
+        auth: Default::default(),
         clients: Mutex::new(HashMap::new()),
         config,
     });
-    for listener in listeners {
-        runtime.spawn(server.clone().listen(listener));
+    for (listener, mode) in listeners {
+        runtime.spawn(server.clone().listen(listener, mode));
     }
     drop(guard);
     Ok(Some(runtime))
+}
+
+pub(crate) fn check_dns(config: &Config, name: &str) -> Result<()> {
+    use mail_auth::{DnsCache, NoCache};
+    let name = domain(name)?;
+    let host = domain(&config.server.hostname)?;
+    Runtime::new()?.block_on(async {
+        let dns = auth::resolver().ok_or(crate::Error::Busy)?;
+        let (mx, a, aaaa) = tokio::join!(
+            dns.mx_lookup(name.as_str(), NoCache.mx()),
+            dns.ipv4_lookup(host.as_str(), NoCache.ipv4()),
+            dns.ipv6_lookup(host.as_str(), NoCache.ipv6())
+        );
+        let found = mx.is_ok_and(|r| {
+            r.records
+                .iter()
+                .flat_map(|m| m.exchanges.iter())
+                .any(|v| v.trim_end_matches('.') == host)
+        });
+        let v4 = a.is_ok_and(|r| !r.records.is_empty());
+        let v6 = aaaa.is_ok_and(|r| !r.records.is_empty());
+        println!("MX for {name} includes {host} = {found}, A = {v4}, AAAA = {v6}");
+        if !found || !(v4 || v6) {
+            return Err(crate::Error::Invalid(
+                "verify MX and hostname DNS records or resolver availability",
+            ));
+        }
+        Ok(())
+    })
 }

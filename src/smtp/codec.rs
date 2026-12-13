@@ -31,7 +31,7 @@ pub(super) enum Command {
 }
 
 /// Reuse a small buffer, even when a peer never sends LF.
-pub(super) async fn line(
+pub(crate) async fn line(
     reader: &mut (impl AsyncBufRead + Unpin),
     out: &mut Vec<u8>,
     max: usize,

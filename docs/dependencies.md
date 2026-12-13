@@ -46,3 +46,12 @@ an ephemeral DKIM public key. No fake resolver feature is compiled into
 production. The lockfile includes two aws-lc-sys versions from the TLS
 and authentication dependency trees. Review footprint and both native
 libraries during the release audit.
+
+## M3 runtime changes
+
+The dedicated Tokio and rustls client exposes each recipient reply and
+keeps the final dot separate from the payload writer. The mail-send spike
+remains test-only. Direct dependencies from the local locked manifests
+include base64 0.22.1 (MIT OR Apache-2.0) for SMTP AUTH, mail-parser 1.0.4
+(Apache-2.0 OR MIT) for mailbox cross-checks and webpki-roots 1.0.12
+(CDLA-Permissive-2.0) for the default relay trust store.

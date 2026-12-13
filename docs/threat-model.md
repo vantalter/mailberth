@@ -42,3 +42,19 @@ authentication result does not establish that content is safe. DNS queries
 disclose sender domains to the configured system resolver. Rate controls
 beyond concurrent connections, automated certificate renewal, fuzzing,
 power-loss and production load testing remain open.
+
+## M3 submission and relay
+
+A valid login grants submission only. Recheck identity ownership and
+account generation when committing the entire local and remote transaction.
+Treat hosted unknown addresses as permanent local failures. A relay can
+see message content and envelope recipients. Restrict the profile host,
+trusted roots and secret files to the operator. Diagnostic storage keeps
+the phase, numeric and enhanced codes and fixed local reasons. Never store
+raw provider text or credentials. Queue inspection is sensitive.
+
+A crash after the durable DATA barrier can leave a message unsent or
+accepted upstream. Hold it for manual review. Restoring a snapshot also
+rolls back provider counters and state. Reconcile usage and prior sends
+before releasing work. The authorization generation invalidates sessions
+on the next command and blocks a submission during a concurrent reset.

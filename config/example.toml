@@ -4,10 +4,18 @@ data_dir = "/var/lib/minimaild"
 admin_socket = "/run/minimaild/admin.sock"
 
 [storage]
+max_queue_bytes = 268435456
+max_queue_recipients = 1000
+queue_history_days = 30
 mailbox_quota_bytes = 524288000
 min_free_disk_bytes = 536870912
 
 [limits]
+max_connections_total = 48
+max_submission_connections = 8
+max_sender_recipients_per_minute = 10
+max_parallel_password_hashes = 1
+max_parallel_relay_jobs = 1
 max_message_bytes = 15728640
 max_recipients_per_message = 50
 max_header_bytes = 262144
@@ -15,16 +23,26 @@ max_inbound_connections = 12
 max_connections_per_ip = 8
 max_active_message_operations = 2
 
-# Static references for provisioning only. Outbound delivery is disabled.
+# A profile stays disabled until both credential files are configured.
 [relay.lab]
 host = "relay.example.test"
 port = 465
 tls = "implicit"
+timeout_seconds = 180
+max_recipients_per_day = 250
+max_recipients_per_minute = 10
+# username_file = "/etc/minimaild/secrets/lab-user"
+# password_file = "/etc/minimaild/secrets/lab-password"
+# ca_file = "/etc/minimaild/tls/lab-roots.pem"
 
-# Optional isolated SMTP lab. Omit both sections for admin-only operation.
+# Optional isolated SMTP lab. Keep listeners and credentials commented for admin only.
 # [smtp.inbound]
 # listen = ["127.0.0.1:2525"]
 # starttls = true
+#
+# [smtp.submission]
+# implicit_tls_listen = ["127.0.0.1:465"]
+# starttls_listen = ["127.0.0.1:587"]
 #
 # [tls]
 # cert_file = "/etc/minimaild/tls/fullchain.pem"

@@ -315,3 +315,239 @@ fn competing_deliveries_cannot_both_spend_the_last_quota() {
     ));
     assert_mail(&store.into_inner().unwrap().db, 1, MESSAGE.len() as i64);
 }
+
+fn submit(s: &mut Store, local: bool) -> Result<()> {
+    let file = tempfile::tempfile_in(&s.config.server.data_dir)?;
+    let session = s.db.query_row(
+        "SELECT id,auth_generation FROM accounts WHERE login=?",
+        [A],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let sub = Submission {
+        session,
+        from: A.into(),
+        authors: vec![A.into()],
+        header_id: "<fixture@one.test>".into(),
+        remote: vec!["remote@elsewhere.test".into()],
+        eight_bit: true,
+    };
+    let recipients = if local { vec![B.into()] } else { vec![] };
+    s.accept_staged(recipients, MESSAGE.to_vec(), file, Some(sub))?;
+    Ok(())
+}
+fn enable_relay(s: &mut Store) {
+    let p = s.config.relay.get_mut("lab").unwrap();
+    let path = s.config.server.data_dir.join("synthetic");
+    p.username_file = Some(path.clone());
+    p.password_file = Some(path);
+}
+
+#[test]
+fn queue_capacity_rate_and_attempt_budget_are_atomic() {
+    let (_dir, mut s) = setup();
+    assert!(matches!(submit(&mut s, true), Err(Error::Busy)));
+    enable_relay(&mut s);
+    s.config.storage.max_queue_bytes = 1;
+    assert!(matches!(submit(&mut s, true), Err(Error::Busy)));
+    s.config.storage.max_queue_bytes = 1024;
+    s.config.limits.max_sender_recipients_per_minute = 1;
+    assert!(matches!(submit(&mut s, true), Err(Error::Busy)));
+    assert_eq!(number(&s.db, "SELECT count(*) FROM relay_budget"), 0);
+    assert_mail(&s.db, 0, 0);
+    s.config.limits.max_sender_recipients_per_minute = 10;
+    s.config.storage.max_queue_recipients = 1;
+    submit(&mut s, true).unwrap();
+    assert!(matches!(submit(&mut s, true), Err(Error::Busy)));
+    assert_eq!(number(&s.db, "SELECT count(*) FROM mailbox_messages"), 1);
+    s.config.storage.max_queue_recipients = 2;
+    submit(&mut s, false).unwrap();
+    s.config
+        .relay
+        .get_mut("lab")
+        .unwrap()
+        .max_recipients_per_day = 1;
+    let t = queue::now();
+    let job = s.claim(t).unwrap().unwrap();
+    assert_eq!(job.recipients.len(), 1);
+    assert!(s.claim(t).unwrap().is_none());
+    let cfg = s.config.clone();
+    drop(s);
+    let mut s = Store::open(cfg).unwrap();
+    assert!(s.claim(t).unwrap().is_none());
+    assert!(s.barrier(&job.token, 1).is_err());
+    let status: serde_json::Value = serde_json::from_str(&s.status().unwrap()).unwrap();
+    assert_eq!(status["relays"]["lab"]["remaining_day"], 0);
+    assert_eq!(status["queue"]["pending"], 2);
+    assert!(s.claim(t + 86_400_000).unwrap().is_some());
+}
+
+#[test]
+fn queue_restart_fencing_notice_reserve_and_gc() {
+    let (_dir, mut s) = setup();
+    enable_relay(&mut s);
+    submit(&mut s, false).unwrap();
+    let job = s.claim(queue::now()).unwrap().unwrap();
+    assert!(s.barrier(&job.token, 1).is_err());
+    s.outcome(&job.token, Some(1), "rcpt", Some(250), None, None)
+        .unwrap();
+    s.barrier(&job.token, 1).unwrap();
+    let cfg = s.config.clone();
+    drop(s);
+    let mut s = Store::open(cfg).unwrap();
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM queue_recipients WHERE state='uncertain'"
+        ),
+        1
+    );
+    assert!(
+        s.outcome(&job.token, None, "final", Some(250), None, None)
+            .is_err()
+    );
+    let t = queue::now();
+    assert!(s.claim(t).unwrap().is_none());
+    s.db.execute("UPDATE accounts SET quota_bytes=1", [])
+        .unwrap();
+    s.db.execute("UPDATE account_usage SET logical_bytes=65536", [])
+        .unwrap();
+    s.maintain(t).unwrap();
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM local_notices WHERE delivered_at IS NULL"
+        ),
+        1
+    );
+    s.db.execute("UPDATE account_usage SET logical_bytes=0", [])
+        .unwrap();
+    s.maintain(t).unwrap();
+    s.maintain(t).unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM mailbox_messages"), 1);
+    s.decide(1, true, true).unwrap();
+    let job = s.claim(queue::now()).unwrap().unwrap();
+    s.outcome(&job.token, None, "mail", Some(451), None, None)
+        .unwrap();
+    s.maintain(t + 5 * 86_400_000).unwrap();
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM queue_recipients WHERE state='expired'"
+        ),
+        1
+    );
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM local_notices WHERE delivered_at IS NOT NULL"
+        ),
+        2
+    );
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 2);
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM submissions WHERE message_id IS NULL"
+        ),
+        1
+    );
+    s.maintain(t + 36 * 86_400_000).unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM submissions"), 0);
+    assert_eq!(number(&s.db, "SELECT count(*) FROM mailbox_messages"), 2);
+}
+
+#[test]
+fn queue_restore_holds_unfinished_jobs() {
+    let (dir, mut s) = setup();
+    enable_relay(&mut s);
+    submit(&mut s, true).unwrap();
+    let cfg = s.config.clone();
+    let path = dir.path().join("snapshot");
+    backup::create(&cfg, &path).unwrap();
+    drop(s);
+    backup::restore(&cfg, &path).unwrap();
+    let mut s = Store::open(cfg).unwrap();
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM queue_recipients WHERE state='held'"
+        ),
+        1
+    );
+    s.resume("lab").unwrap();
+    assert!(s.claim(queue::now()).unwrap().is_none());
+    assert!(s.decide(1, false, true).is_err());
+    s.decide(1, true, false).unwrap();
+    s.maintain(queue::now()).unwrap();
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 1);
+}
+
+#[test]
+fn v1_upgrades_once_on_exclusive_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    cfg.paths(true).unwrap();
+    let file = tempfile::NamedTempFile::new_in(&cfg.server.data_dir).unwrap();
+    let db = connect(file.path(), true).unwrap();
+    db.execute_batch(MIGRATIONS[0]).unwrap();
+    db.execute(
+        "INSERT INTO schema_migrations VALUES(1,?,0)",
+        [Sha256::digest(MIGRATIONS[0].as_bytes()).as_slice()],
+    )
+    .unwrap();
+    drop(db);
+    file.persist(cfg.database()).unwrap();
+    Store::check(&cfg).unwrap();
+    assert_eq!(
+        schema(&connect(&cfg.database(), false).unwrap()).unwrap(),
+        1
+    );
+    for _ in 0..2 {
+        let s = Store::open(cfg.clone()).unwrap();
+        assert_eq!(schema(&s.db).unwrap(), 2);
+    }
+}
+
+#[test]
+fn kill_during_relay_handoff() {
+    if let Ok(root) = std::env::var("MINIMAIL_TEST_DIR") {
+        let mut s = Store::open(config(Path::new(&root))).unwrap();
+        enable_relay(&mut s);
+        let job = s.claim(queue::now()).unwrap().unwrap();
+        s.outcome(&job.token, Some(1), "rcpt", Some(250), None, None)
+            .unwrap();
+        crash_point("leased");
+        s.barrier(&job.token, 1).unwrap();
+        crash_point("transmitting");
+        panic!("crash hook missed");
+    }
+    let (dir, mut s) = setup();
+    enable_relay(&mut s);
+    submit(&mut s, true).unwrap();
+    drop(s);
+    for (phase, state) in [("leased", "pending"), ("transmitting", "uncertain")] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "storage::tests::kill_during_relay_handoff"])
+            .env("MINIMAIL_TEST_DIR", dir.path())
+            .env("MINIMAIL_TEST_PHASE", phase)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !dir.path().join(phase).exists() {
+            assert!(child.try_wait().unwrap().is_none());
+            assert!(start.elapsed() < Duration::from_secs(15));
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        let s = Store::open(config(dir.path())).unwrap();
+        assert_eq!(
+            number(
+                &s.db,
+                &format!("SELECT count(*) FROM queue_recipients WHERE state='{state}'")
+            ),
+            1
+        );
+        assert_eq!(number(&s.db, "SELECT count(*) FROM mailbox_messages"), 1);
+    }
+}

@@ -78,6 +78,9 @@ fn cli_admin_and_backup_round_trip() {
         .unwrap()
         .write_all(&u32::MAX.to_be_bytes())
         .unwrap();
+    let status: serde_json::Value = serde_json::from_str(&run(&["status", "--json"], 0)).unwrap();
+    assert_eq!(status["schema"], 2);
+    assert!(run(&["queue", "list"], 0).contains("\"jobs\""));
     run(&["domain", "add", "ONE.test", "--relay", "missing"], 2);
     run(&["domain", "add", "ONE.test", "--relay", "lab"], 0);
     assert_eq!(run(&["domain", "list"], 0), "one.test\tenabled\n");
@@ -100,6 +103,8 @@ fn cli_admin_and_backup_round_trip() {
     run(&["alias", "add", "info@one.test", "a@one.test"], 4);
     run(&["user", "disable", "absent@one.test"], 3);
     assert_eq!(run(&["user", "list"], 0), "a@one.test\tenabled\n");
+    assert!(run(&["doctor"], 0).contains("database checks passed"));
+    run(&["queue", "resolve-uncertain", "1", "--discard"], 2);
     let snapshot = root.join("snapshot");
     let input = snapshot.to_str().unwrap();
     run(&["backup", "create", "--output", input], 0);
@@ -133,6 +138,8 @@ fn offline_cli_guards() {
     run(&["init"], 0);
     run(&["init"], 4);
     run(&["check-config"], 0);
+    assert!(run(&["doctor"], 0).contains("database checks passed"));
+    run(&["queue", "resolve-uncertain", "1", "--discard"], 2);
     let snapshot = root.join("snapshot");
     let input = snapshot.to_str().unwrap();
     run(&["backup", "create", "--output", input], 0);

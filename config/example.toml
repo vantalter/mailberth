@@ -1,0 +1,18 @@
+[server]
+hostname = "mail.example.test"
+data_dir = "/var/lib/minimaild"
+admin_socket = "/run/minimaild/admin.sock"
+
+[storage]
+mailbox_quota_bytes = 524288000
+min_free_disk_bytes = 536870912
+
+[limits]
+max_message_bytes = 15728640
+max_recipients_per_message = 50
+
+# Static references for provisioning only. M1 never dials a relay.
+[relay.lab]
+host = "relay.example.test"
+port = 465
+tls = "implicit"

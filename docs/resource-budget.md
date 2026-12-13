@@ -13,3 +13,16 @@ The TLS process also rejected an incorrect name. These isolated samples do
 not measure a running server. Repeat on a 1 GiB Linux VPS with disk details,
 cgroup memory, PSS, p50/p95 and 24-hour traffic. Targets are 50 MiB idle,
 150 MiB normal RSS, 48 connections and two heavy operations. No VPS claims.
+
+## M1
+
+On the same development host, five Argon2id hashes and five verifications
+in the release harness took 139.76 ms total, 0.1424 s CPU and 21.31 MiB
+peak process RSS. One local request runs at a time. Admin frames are
+limited to 8 KiB for the action, 1 KiB for the password and 512 KiB for
+the reply. Lists stop with an explicit error above 1,000 rows. A single
+writer uses a 2 MiB SQLite cache and an anonymous private staging file.
+The size gate reads at most one excess byte. Disk estimates reserve the
+configured floor, a full staging allowance, then double payload size plus
+1 MiB for the write. Filesystem free-space checks cannot prevent concurrent
+disk consumption. SQLite errors still abort acceptance.

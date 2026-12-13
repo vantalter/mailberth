@@ -21,3 +21,14 @@ release gates. Keep parser probes out of normal dependencies.
 Recheck maintenance and advisories before promoting any spike to runtime.
 No server sources were imported. Preserve attribution for redistributed
 packages including bundled native code.
+
+## M1 runtime additions
+
+The macOS metadata check covered 164 packages including development
+dependencies. Direct manifests use MIT OR Apache-2.0 for argon2 0.6.0,
+idna 1.1.0, serde 1.0.230, serde_json 1.0.157, sha2 0.11.3, thiserror
+2.0.21, toml 1.2.3 and zeroize 1.9.2. rustix 1.1.6 offers MIT and
+Apache-2.0 options. rpassword 7.5.5 is Apache-2.0. rusqlite and tempfile
+move into runtime. SQLite is embedded. Review the complete redistributable
+license set on each target before release. Cargo audit and cargo deny have
+not run in this environment.

@@ -3,7 +3,7 @@ set -eu
 uname -srm
 rustc -Vv
 cargo build --locked --release --example baseline
-for workload in sqlite tls; do
+for workload in sqlite tls auth; do
     python3 - "${CARGO_TARGET_DIR:-target}/release/examples/baseline" "$workload" <<'PY'
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], check=True)

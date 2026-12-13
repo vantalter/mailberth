@@ -1,0 +1,266 @@
+//! One bounded request per local connection. No network socket or remote auth.
+use crate::{Error, Result, config::Config, storage::Store};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+const REQUEST_LIMIT: usize = 8192;
+const RESPONSE_LIMIT: usize = 512 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Action {
+    AddDomain {
+        domain: String,
+        relay: String,
+    },
+    Domains,
+    AddUser {
+        login: String,
+    },
+    Passwd {
+        login: String,
+    },
+    Disable {
+        login: String,
+    },
+    Users,
+    Alias {
+        alias: String,
+        login: String,
+        allow_send: bool,
+    },
+}
+#[derive(Serialize, Deserialize)]
+pub struct Reply {
+    pub version: u8,
+    pub code: u8,
+    pub message: String,
+}
+
+fn authorize(socket: &UnixStream) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if rustix::net::sockopt::socket_peercred(socket)
+        .map_err(|_| Error::Auth)?
+        .uid
+        != rustix::process::geteuid()
+    {
+        return Err(Error::Auth);
+    }
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    Ok(())
+}
+
+fn read_frame(socket: &mut UnixStream, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let mut header = [0; 4];
+    socket.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    if len > limit {
+        return Err(Error::Invalid("admin frame too large"));
+    }
+    let mut bytes = Zeroizing::new(vec![0; len]);
+    socket.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+fn write_frame(socket: &mut UnixStream, bytes: &[u8], limit: usize) -> Result<()> {
+    if bytes.len() > limit {
+        return Err(Error::Invalid("admin frame too large"));
+    }
+    socket.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    socket.write_all(bytes)?;
+    Ok(())
+}
+
+fn check_socket(path: &Path) -> Result<()> {
+    let meta = path.symlink_metadata()?;
+    if !meta.file_type().is_socket()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(Error::Invalid("expected private owned admin socket"));
+    }
+    Ok(())
+}
+
+pub fn request(config: &Config, action: Action, password: &str) -> Result<Reply> {
+    config.paths(false)?;
+    let path = &config.server.admin_socket;
+    check_socket(path)?;
+    exchange(UnixStream::connect(path)?, action, password)
+}
+
+fn exchange(mut socket: UnixStream, action: Action, password: &str) -> Result<Reply> {
+    authorize(&socket)?;
+    let bytes = serde_json::to_vec(&action).map_err(|_| Error::Invalid("admin request"))?;
+    write_frame(&mut socket, &bytes, REQUEST_LIMIT)?;
+    write_frame(&mut socket, password.as_bytes(), 1024)?;
+    let reply: Reply = serde_json::from_slice(&read_frame(&mut socket, RESPONSE_LIMIT)?)
+        .map_err(|_| Error::Invalid("admin reply"))?;
+    if reply.version != 1 {
+        return Err(Error::Invalid("admin version"));
+    }
+    Ok(reply)
+}
+fn execute(store: &mut Store, socket: &mut UnixStream) -> Result<String> {
+    let action: Action = serde_json::from_slice(&read_frame(socket, REQUEST_LIMIT)?)
+        .map_err(|_| Error::Invalid("admin request"))?;
+    let secret = read_frame(socket, 1024)?;
+    let password = std::str::from_utf8(&secret).map_err(|_| Error::Invalid("password encoding"))?;
+    match action {
+        Action::AddDomain { domain, relay } => store.add_domain(&domain, &relay)?,
+        Action::Domains => return store.list(false),
+        Action::AddUser { login } => store.add_user(&login, password)?,
+        Action::Passwd { login } => store.change_password(&login, password)?,
+        Action::Disable { login } => store.disable(&login)?,
+        Action::Users => return store.list(true),
+        Action::Alias {
+            alias,
+            login,
+            allow_send,
+        } => store.add_alias(&alias, &login, allow_send)?,
+    }
+    Ok("ok\n".into())
+}
+
+fn handle(store: &mut Store, mut socket: UnixStream) -> Result<()> {
+    authorize(&socket)?;
+    let reply = match execute(store, &mut socket) {
+        Ok(message) => Reply {
+            version: 1,
+            code: 0,
+            message,
+        },
+        Err(e) => Reply {
+            version: 1,
+            code: e.code(),
+            message: e.to_string(),
+        },
+    };
+    write_frame(
+        &mut socket,
+        &serde_json::to_vec(&reply).map_err(|_| Error::Integrity)?,
+        RESPONSE_LIMIT,
+    )
+}
+pub fn serve(config: Config) -> Result<()> {
+    let path = config.server.admin_socket.clone();
+    let mut store = Store::open(config)?;
+    if path.try_exists()? {
+        check_socket(&path)?;
+        match UnixStream::connect(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => fs::remove_file(&path)?,
+            _ => return Err(Error::Conflict),
+        }
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    for incoming in listener.incoming() {
+        if handle(&mut store, incoming?).is_err() {
+            eprintln!("admin connection failed");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn call(store: &mut Store, action: Action, pass: &str) -> Reply {
+        let (server, client) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| handle(store, server));
+            let reply = exchange(client, action, pass).unwrap();
+            worker.join().unwrap().unwrap();
+            reply
+        })
+    }
+    #[test]
+    fn local_socket_frames_and_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c: Config = toml::from_str(include_str!("../config/example.toml")).unwrap();
+        c.server.data_dir = dir.path().join("data");
+        c.server.admin_socket = dir.path().join("run/admin.sock");
+        Store::init(&c).unwrap();
+        let mut store = Store::open(c).unwrap();
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(&u32::MAX.to_be_bytes()).unwrap();
+        handle(&mut store, server).unwrap();
+        let rejected: Reply =
+            serde_json::from_slice(&read_frame(&mut client, RESPONSE_LIMIT).unwrap()).unwrap();
+        assert_eq!(rejected.code, 2);
+        assert_eq!(
+            call(
+                &mut store,
+                Action::AddDomain {
+                    domain: "one.test".into(),
+                    relay: "lab".into()
+                },
+                ""
+            )
+            .code,
+            0
+        );
+        let login = "a@one.test";
+        let action = || Action::AddUser {
+            login: login.into(),
+        };
+        assert_eq!(call(&mut store, action(), "fixture").code, 0);
+        let duplicate = call(&mut store, action(), "private-value");
+        assert_eq!(duplicate.code, 4);
+        assert!(!duplicate.message.contains("private-value"));
+        assert_eq!(
+            call(&mut store, Action::Users, "").message,
+            "a@one.test\tenabled\n"
+        );
+        assert_eq!(
+            call(
+                &mut store,
+                Action::Alias {
+                    alias: "info@one.test".into(),
+                    login: login.into(),
+                    allow_send: true
+                },
+                ""
+            )
+            .code,
+            0
+        );
+        assert_eq!(
+            call(
+                &mut store,
+                Action::Passwd {
+                    login: login.into()
+                },
+                "rotated"
+            )
+            .code,
+            0
+        );
+        assert!(store.authenticate(login, "rotated").unwrap().is_some());
+        assert_eq!(
+            call(
+                &mut store,
+                Action::Disable {
+                    login: login.into()
+                },
+                ""
+            )
+            .code,
+            0
+        );
+        assert_eq!(
+            call(&mut store, Action::Users, "").message,
+            "a@one.test\tdisabled\n"
+        );
+    }
+}

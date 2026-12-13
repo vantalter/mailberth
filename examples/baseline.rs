@@ -80,9 +80,30 @@ fn sqlite() -> Result<()> {
     Ok(())
 }
 
+fn auth() -> Result<()> {
+    use argon2::{
+        Argon2,
+        password_hash::{PasswordHasher, PasswordVerifier},
+    };
+    let hasher = Argon2::default();
+    let start = Instant::now();
+    for _ in 0..5 {
+        let hash = hasher
+            .hash_password(b"synthetic test password")?
+            .to_string();
+        hasher.verify_password(b"synthetic test password", hash.as_str())?;
+    }
+    println!(
+        "5 Argon2id hashes and 5 verifications {:?}",
+        start.elapsed()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("sqlite") => sqlite(),
+        Some("auth") => auth(),
         Some("tls") => {
             let start = Instant::now();
             for _ in 0..100 {
@@ -92,6 +113,6 @@ fn main() -> Result<()> {
             assert!(handshake("wrong.test").is_err());
             Ok(())
         }
-        _ => Err("expected sqlite or tls".into()),
+        _ => Err("expected sqlite, tls or auth".into()),
     }
 }

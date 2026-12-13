@@ -9,3 +9,19 @@ Future untrusted inputs include internet SMTP envelopes, MIME, DNS replies,
 client literals and upstream replies. Enforce bounded framing and deadlines,
 exact account ACLs, no third-party relay, and sanitized diagnostics. A TLS
 relay can read content. No E2E protection, antivirus or HA is provided.
+
+## M1 boundaries
+
+One operator UID controls the local socket, filesystem and backup inputs.
+There is no group delegation. The CLI sets umask 0077. The service uses
+private directories, mode 0600 for the socket and same-UID Linux peer
+checks. Local processes under that UID remain fully trusted. The admin
+protocol has one length-prefixed action, a separate bounded password
+frame and a versioned response. Clients can occupy the serial worker.
+The five-second socket timeouts are per operation.
+
+Use [Argon2id](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+with 19 MiB, two iterations, one lane, random salts and PHC strings.
+Only the current parameter set is accepted. Public login, throttling,
+hash upgrades and live session termination remain deferred. A backup
+can restore disabled credentials. Keep a separate account change log.

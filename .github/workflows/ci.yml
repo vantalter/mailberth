@@ -13,5 +13,5 @@ jobs:
       - run: rustup show active-toolchain
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked -- --include-ignored
       - run: cargo run --locked --example baseline -- tls

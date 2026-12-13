@@ -4,6 +4,38 @@ Use a disposable, isolated host with synthetic mail. The
 [release checklist](release-gates.md) is open. No automated installation,
 public binding, DNS editing or pilot mail is part of this preview.
 
+## Release pull requests
+
+[Release Please](../.github/workflows/release-please.yml) checks pushes to
+`main` and supports manual runs on that branch. In the repository's
+Actions settings, allow GitHub Actions to create pull requests. The job
+uses the built-in token. Approve any pending CI runs on the release PR
+and review their results before merging.
+
+The [manifest](../.release-please-manifest.json) starts at `0.0.0` because
+there is no published tag. The development crate stays at `0.1.0-dev`
+until the first release PR. A qualifying [commit](../CONTRIBUTING.md#commit-messages)
+opens or updates a PR for the next alpha. A manual run with only
+maintenance changes can finish without opening a PR.
+
+1. Review the proposed changes to Cargo.toml, Cargo.lock, the manifest,
+   changelog, README and archive example. For the first release only,
+   remove the one-time `release-as` line from
+   [the config](../release-please-config.json) in the final PR before
+   merging. This lets the next proposal advance from `0.1.0-alpha.1`
+   to `0.1.0-alpha.2`.
+2. Merge after review. The workflow skips tag and GitHub Release creation.
+   Keep `publish = false` in Cargo.toml. Run the Linux checks below
+   against the exact merge commit before distributing artifacts.
+3. When approved for publication, create a GitHub prerelease manually
+   with the matching tag (first `v0.1.0-alpha.1`) on that merge commit.
+   Verify the tag, then replace the merged PR's `autorelease: pending`
+   label with `autorelease: tagged`. A merged pending PR blocks new
+   proposals. Leave it pending while publication is on hold.
+
+Stay on the alpha series until a reviewed configuration change. The
+[release gates](release-gates.md) still apply before v1.
+
 ## Build and verify
 
 Use the pinned Rust toolchain, a native C/C++ toolchain, CMake and Python
@@ -38,7 +70,7 @@ unsigned. Extract into an empty directory as a regular user.
 
 ```sh
 cd local/dist
-base="minimaild-0.1.0-dev-$target"
+base="minimaild-0.1.0-dev-$target" # x-release-please-version
 sha256sum -c "$base.sha256" &&
 stage=$(mktemp -d) &&
 tar -xzf "$base.tar.gz" -C "$stage" &&

@@ -1,4 +1,4 @@
-# Unreleased · M5 hardening preview
+# M5 development baseline
 
 Version 0.1.0-dev targets isolated evaluation. No production release or
 supported public deployment. M4 databases keep schema 3. See the

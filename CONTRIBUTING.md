@@ -50,6 +50,19 @@ Keep operator files under the ignored `local/` directory. Update
 `Cargo.lock` when dependencies change and explain the license and
 runtime impact of new dependencies.
 
+## Commit messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) for commits
+on main. For a squash merge, use the same format for the PR title.
+
+- `feat: support a new mailbox search filter` describes a feature.
+- `fix: release an idle connection on shutdown` describes a fix.
+- `docs:` and `chore:` changes alone do not start a release PR.
+
+Mark breaking changes with `!` after the type or scope and explain the
+migration in the commit body. Leave the package version and generated
+changelog entries to [Release Please](docs/deployment.md#release-pull-requests).
+
 ## Licensing
 
 By submitting a contribution for inclusion, you agree to make it

@@ -26,7 +26,7 @@ enum Command {
     Init,
     /// Validate settings and the initialized database.
     CheckConfig,
-    /// Run the private Unix admin socket only.
+    /// Run private administration and any configured inbound SMTP listeners.
     Serve,
     #[command(subcommand)]
     Domain(Domain),

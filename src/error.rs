@@ -4,6 +4,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("storage worker unavailable")]
+    Busy,
     #[error("invalid input: {0}")]
     Invalid(&'static str),
     #[error("resource not found or disabled")]
@@ -30,7 +32,7 @@ impl Error {
             Self::Invalid(_) => 2,
             Self::Missing => 3,
             Self::Conflict => 4,
-            Self::Space | Self::Quota | Self::Io(_) | Self::Database(_) => 5,
+            Self::Busy | Self::Space | Self::Quota | Self::Io(_) | Self::Database(_) => 5,
             _ => 1,
         }
     }

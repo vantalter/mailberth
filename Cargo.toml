@@ -4,7 +4,7 @@ version = "0.1.0-dev"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Experimental multi-domain mail storage. No public mail protocols."
+description = "Experimental local mail store with opt-in inbound SMTP."
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
@@ -22,13 +22,20 @@ thiserror = "2.0.21"
 toml = "1.2.3"
 zeroize = "1.9.2"
 
-[dev-dependencies]
-imap-codec = { version = "1.0.0", default-features = false }
 smtp-proto = "0.2.5"
-mail-send = { version = "0.7.0", default-features = false, features = ["aws_lc_rs","tls12"] }
-tokio = { version = "1.54.2", features = ["io-util","rt","time","macros"] }
-rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "aws_lc_rs"] }
+tokio = { version = "1.54.2", features = ["io-util","rt-multi-thread","time","macros","net","sync","fs"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs","std","tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs","tls12"] }
+x509-parser = "0.18.1"
+mail-auth = { version = "0.17.1", default-features = false, features = ["aws-lc-rs","webpki-roots"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+getrandom = "0.4.4"
+
+[dev-dependencies]
+base64 = "0.22.1"
+imap-codec = { version = "1.0.0", default-features = false }
+mail-send = { version = "0.7.0", default-features = false, features = ["aws_lc_rs","tls12"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 
 [profile.release]
 lto = "thin"

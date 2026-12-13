@@ -25,3 +25,20 @@ with 19 MiB, two iterations, one lane, random salts and PHC strings.
 Only the current parameter set is accepted. Public login, throttling,
 hash upgrades and live session termination remain deferred. A backup
 can restore disabled credentials. Keep a separate account change log.
+
+## M2 inbound trust boundary
+
+Use the socket peer address for SPF. Never trust a proxy header. Reject
+unconfigured domains, disabled identities and nonlocal destinations.
+STARTTLS discards previous SMTP knowledge. Bound command and DATA reads
+even when a peer omits a terminator. Per-IP accounting tracks only live
+connections. Log no message, subject, reverse path or raw remote errors.
+
+Verify the original stream before editing headers. Remove local or
+ambiguous Authentication-Results fields and their continuations. Preserve
+unambiguous foreign results as untrusted trace. Add a Received line with
+the actual peer IP, hostname, protocol and fresh random ID. A successful
+authentication result does not establish that content is safe. DNS queries
+disclose sender domains to the configured system resolver. Rate controls
+beyond concurrent connections, automated certificate renewal, fuzzing,
+power-loss and production load testing remain open.

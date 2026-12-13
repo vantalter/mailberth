@@ -17,13 +17,13 @@ cover transactional sending via clients. Obtain account-specific approval
 for intended correspondence, verify domains and check actual plan limits.
 Keep MX unchanged until all gates pass.
 
-## Local administration in M1
+## Local administration
 
 Use the [README setup](../README.md#local-preview) with a short path, a
 private directory on a durable local filesystem and a dedicated unprivileged
 account. Protect the config and all parent directories from other writers.
-The example is the complete supported configuration. Keys for TCP listeners,
-TLS material, queue settings and relay credentials are rejected. A relay
+The example defaults to private administration. Unknown keys, queue
+settings and relay credentials are rejected. A relay
 profile only reserves a routing name. Use absolute paths, numeric byte
 counts and DNS hostnames. Restart after changes. Initialization refuses
 to overwrite an existing database. Run check-config after initialization.
@@ -36,7 +36,11 @@ minimail_local() {
 }
 target/debug/minimaild --config "$work/config.toml" serve &
 admin_pid=$!
-# Wait for the socket before running admin commands.
+# On a fresh directory, wait briefly for the admin socket.
+for attempt in 1 2 3 4 5; do
+    if test -S "$work/admin.sock"; then break; fi
+    sleep 1
+done
 minimail_local domain add example.test --relay lab
 minimail_local user add support@example.test
 minimail_local alias add privacy@example.test support@example.test
@@ -99,3 +103,35 @@ No queue exists yet. M3 must introduce a new migration and hold restored jobs.
 Exit codes are 0 for success, 1 for internal or integrity failure, 2 for
 invalid arguments or settings, 3 for missing or disabled resources, 4 for
 conflict and 5 for temporary storage or I/O failure.
+
+## Inbound SMTP lab
+
+Keep MX records unchanged. Provision the synthetic accounts first. On a
+host with permission to bind both sockets, use the README's disposable
+configuration. For a plaintext loopback test append these lines to it.
+
+```toml
+[smtp.inbound]
+listen = ["127.0.0.1:2525"]
+starttls = false
+```
+
+For STARTTLS set `starttls = true` and add the example's `[tls]` section
+with absolute paths to a matching certificate chain and private key.
+Use regular files, protect the key with mode 0600, and include the server
+hostname in the leaf's subject alternative names. The loader checks dates,
+the leaf name and key pairing. Clients must verify trust independently.
+A non-loopback bind requires offering STARTTLS. SMTP remains opportunistic.
+
+Run `minimail_local check-config` then `minimail_local serve` in the foreground.
+Check-config validates settings and files without opening ports. A failed
+bind aborts startup. Restart after certificate changes. The service may
+consult the system DNS resolver for mail authentication. The automated
+tests instead use offline records or an unavailable verifier.
+
+Use `cargo test --locked --lib smtp::` to exercise isolated sessions and
+`cargo test --locked --lib tcp_listener_round_trip -- --ignored` for a
+disposable TCP listener. No test needs external SMTP or provider credentials.
+On storage errors the sender should retry. Check the disk floor, quota,
+database health, active recipient identities and worker saturation. A lost
+reply after commit can cause duplicate mail on retry.

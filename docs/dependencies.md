@@ -32,3 +32,17 @@ Apache-2.0 options. rpassword 7.5.5 is Apache-2.0. rusqlite and tempfile
 move into runtime. SQLite is embedded. Review the complete redistributable
 license set on each target before release. Cargo audit and cargo deny have
 not run in this environment.
+
+## M2 runtime changes
+
+The macOS package metadata scan covered 220 resolved packages including
+tests. smtp-proto 0.2.5 assists path validation. Tokio 1.54.2, rustls
+0.23.49 and tokio-rustls 0.26.6 now run inbound sessions. x509-parser
+0.18.1 checks certificate validity. mail-auth 0.17.1 supplies streaming
+DKIM, SPF and DMARC through Hickory 0.26.4. chrono 0.4.46 and getrandom
+0.4.4 supply trace dates and random IDs. New direct dependencies offer
+MIT or Apache-2.0 choices. The offline test uses base64 0.22.1 to encode
+an ephemeral DKIM public key. No fake resolver feature is compiled into
+production. The lockfile includes two aws-lc-sys versions from the TLS
+and authentication dependency trees. Review footprint and both native
+libraries during the release audit.

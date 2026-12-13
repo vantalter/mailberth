@@ -10,9 +10,22 @@ min_free_disk_bytes = 536870912
 [limits]
 max_message_bytes = 15728640
 max_recipients_per_message = 50
+max_header_bytes = 262144
+max_inbound_connections = 12
+max_connections_per_ip = 8
+max_active_message_operations = 2
 
-# Static references for provisioning only. M1 never dials a relay.
+# Static references for provisioning only. Outbound delivery is disabled.
 [relay.lab]
 host = "relay.example.test"
 port = 465
 tls = "implicit"
+
+# Optional isolated SMTP lab. Omit both sections for admin-only operation.
+# [smtp.inbound]
+# listen = ["127.0.0.1:2525"]
+# starttls = true
+#
+# [tls]
+# cert_file = "/etc/minimaild/tls/fullchain.pem"
+# key_file = "/etc/minimaild/tls/privkey.pem"

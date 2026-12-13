@@ -1,4 +1,6 @@
 mod accounts;
+mod worker;
+pub(crate) use worker::Writer;
 pub mod backup;
 mod delivery;
 #[cfg(test)]
@@ -160,6 +162,7 @@ impl Store {
     pub fn check(config: &Config) -> Result<()> {
         config.paths(false)?;
         config.space(0)?;
+        crate::smtp::tls::load(config)?;
         let _reader = snapshot_lock(config, false)?;
         health(&connect(&config.database(), false)?, config)
     }

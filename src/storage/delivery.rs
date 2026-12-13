@@ -1,6 +1,6 @@
 use super::Store;
 use crate::{CHUNK_BYTES, Error, Result, config::address};
-use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -13,7 +13,36 @@ pub struct Delivery {
     pub delivered_local: usize,
 }
 
+fn destination(db: &Connection, recipient: &str) -> Result<(i64, i64)> {
+    Ok(db.query_row(
+        "SELECT a.id,m.id FROM identities i
+                JOIN domains d ON d.id=i.domain_id JOIN accounts a ON a.id=i.account_id
+                JOIN domains home ON home.id=a.domain_id JOIN mailboxes m ON m.account_id=a.id
+                WHERE i.address=? AND i.receive_enabled=1 AND d.enabled=1 AND a.enabled=1
+                AND home.enabled=1 AND m.name_key='INBOX'",
+        [recipient],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
 impl Store {
+    pub(crate) fn recipient(&self, recipient: &str) -> Result<bool> {
+        match destination(&self.db, recipient) {
+            Ok(_) => Ok(true),
+            Err(Error::Missing) => {
+                let host = recipient.rsplit_once('@').ok_or(Error::Missing)?.1;
+                if self
+                    .db
+                    .prepare("SELECT 1 FROM domains WHERE name=?")?
+                    .exists([host])?
+                {
+                    Ok(false)
+                } else {
+                    Err(Error::Missing)
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
     /// Internal acceptance primitive for already framed message bytes.
     /// Read to EOF and stage before taking the SQLite writer lock.
     pub fn accept_local(&mut self, recipients: &[&str], mut wire: impl Read) -> Result<Delivery> {
@@ -29,7 +58,7 @@ impl Store {
         self.config.space(limit)?;
         let mut stage = tempfile::tempfile_in(&self.config.server.data_dir)?;
         let mut buf = vec![0u8; CHUNK_BYTES];
-        let mut sha = Sha256::new();
+
         let mut size = 0u64;
         loop {
             let bound = (limit - size + 1).min(CHUNK_BYTES as u64) as usize;
@@ -42,27 +71,53 @@ impl Store {
                 return Err(Error::Invalid("message too large"));
             }
             stage.write_all(&buf[..n])?;
-            sha.update(&buf[..n]);
         }
         if size == 0 {
             return Err(Error::Invalid("empty message"));
         }
-        stage.rewind()?;
+        self.accept_staged(recipients, Vec::new(), stage)
+    }
+
+    /// Only privately staged files may reach the writer. The prefix contains
+    /// sanitized headers and a separately bounded allowance for local trace.
+    pub(crate) fn accept_staged(
+        &mut self,
+        recipients: Vec<String>,
+        prefix: Vec<u8>,
+        mut body: std::fs::File,
+    ) -> Result<Delivery> {
+        if recipients.is_empty() || recipients.len() > self.config.limits.max_recipients_per_message
+        {
+            return Err(Error::Invalid("recipient count"));
+        }
+        let size = body
+            .metadata()?
+            .len()
+            .checked_add(prefix.len() as u64)
+            .ok_or(Error::Integrity)?;
+        if size == 0 || size > self.config.limits.max_message_bytes + 8192 {
+            return Err(Error::Invalid("message size"));
+        }
         self.config.space(2 * size + 1024 * 1024)?;
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        let mut sha = Sha256::new();
+        sha.update(&prefix);
+        body.rewind()?;
+        loop {
+            let n = body.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            sha.update(&buf[..n]);
+        }
+        body.rewind()?;
+        let mut stage = prefix.as_slice().chain(body);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut targets = BTreeMap::<i64, i64>::new();
         for recipient in recipients {
-            let (account, mailbox) = tx.query_row(
-                "SELECT a.id,m.id FROM identities i
-                JOIN domains d ON d.id=i.domain_id JOIN accounts a ON a.id=i.account_id
-                JOIN domains home ON home.id=a.domain_id JOIN mailboxes m ON m.account_id=a.id
-                WHERE i.address=? AND i.receive_enabled=1 AND d.enabled=1 AND a.enabled=1
-                AND home.enabled=1 AND m.name_key='INBOX'",
-                [recipient],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (account, mailbox) = destination(&tx, &recipient)?;
             targets.insert(account, mailbox);
         }
         for account in targets.keys() {

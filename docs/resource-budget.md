@@ -26,3 +26,26 @@ The size gate reads at most one excess byte. Disk estimates reserve the
 configured floor, a full staging allowance, then double payload size plus
 1 MiB for the write. Filesystem free-space checks cannot prevent concurrent
 disk consumption. SQLite errors still abort acceptance.
+
+## M2 server limits
+
+Two Tokio runtime threads, up to four blocking workers, a dedicated
+SQLite owner and 16 pending database operations. The admin loop remains
+serial. At most eight configured addresses share the same inbound limits.
+Default limits are 12 connections total, eight per IP, two active message
+operations, 50 recipients, 15 MiB incoming and 256 KiB of headers. No
+other TCP protocols run. The inbound cap cannot exceed 48.
+
+Commands are limited to 512 octets with 40 more available for ESMTP MAIL
+extensions. DATA lines allow 1000 octets including CRLF after unstuffing.
+Reject after 1000 header fields or eight DKIM signatures. The body is
+spooled and hashed in 64 KiB buffers. MIME trees are never constructed.
+A session allows 1000 commands and 20 command errors. Timeouts are 300 s
+per command, 180 s per DATA line, 600 s total DATA input, 60 s per reply
+and 30 s per TLS handshake. These are preview limits.
+
+System DNS uses a 256-response Hickory cache, one attempt, two seconds per
+query and up to 16 active requests. Authentication has an eight-second
+aggregate deadline. The library limits SPF to ten DNS-querying terms
+and DMARC to eight queries per tree walk. These are protocol bounds,
+not an exact cap on DNS packets. No load or VPS measurements for M2 yet.

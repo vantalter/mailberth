@@ -11,10 +11,29 @@ use std::{
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub smtp: Option<Smtp>,
+    pub tls: Option<Tls>,
     pub server: Server,
     pub storage: Storage,
     pub limits: Limits,
     pub relay: BTreeMap<String, Relay>,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Smtp {
+    pub inbound: Inbound,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Inbound {
+    pub listen: Vec<std::net::SocketAddr>,
+    pub starttls: bool,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Tls {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +51,14 @@ pub struct Storage {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[serde(default = "header_limit")]
+    pub max_header_bytes: usize,
+    #[serde(default = "connection_limit")]
+    pub max_inbound_connections: usize,
+    #[serde(default = "ip_limit")]
+    pub max_connections_per_ip: usize,
+    #[serde(default = "heavy_limit")]
+    pub max_active_message_operations: usize,
     pub max_message_bytes: u64,
     pub max_recipients_per_message: usize,
 }
@@ -41,6 +68,19 @@ pub struct Relay {
     host: String,
     port: u16,
     tls: String,
+}
+
+fn header_limit() -> usize {
+    262144
+}
+fn connection_limit() -> usize {
+    12
+}
+fn ip_limit() -> usize {
+    8
+}
+fn heavy_limit() -> usize {
+    2
 }
 
 pub fn domain(name: &str) -> Result<String> {
@@ -116,6 +156,40 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         domain(&self.server.hostname)?;
+        if let Some(smtp) = &self.smtp {
+            let inbound = &smtp.inbound;
+            if inbound.listen.is_empty()
+                || inbound.listen.len() > 8
+                || inbound.listen.iter().enumerate().any(|(i, a)| {
+                    a.port() == 0
+                        || (!a.ip().is_loopback() && !inbound.starttls)
+                        || inbound.listen[..i].iter().any(|b| {
+                            a.port() == b.port()
+                                && (a.ip() == b.ip()
+                                    || a.ip().is_unspecified()
+                                    || b.ip().is_unspecified())
+                        })
+                })
+            {
+                return Err(Error::Invalid(
+                    "invalid or conflicting SMTP bind, STARTTLS required outside loopback",
+                ));
+            }
+            if inbound.starttls != self.tls.is_some() {
+                return Err(Error::Invalid(
+                    "configure TLS certificate and key exactly when STARTTLS is enabled",
+                ));
+            }
+        } else if self.tls.is_some() {
+            return Err(Error::Invalid("TLS requires SMTP configuration"));
+        }
+        if !(1..=262144).contains(&self.limits.max_header_bytes)
+            || !(1..=48).contains(&self.limits.max_inbound_connections)
+            || !(1..=48).contains(&self.limits.max_connections_per_ip)
+            || !(1..=2).contains(&self.limits.max_active_message_operations)
+        {
+            return Err(Error::Invalid("invalid SMTP limits"));
+        }
         for path in [&self.server.data_dir, &self.server.admin_socket] {
             if !path.is_absolute()
                 || path.file_name().is_none()

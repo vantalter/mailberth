@@ -41,3 +41,30 @@ real filesystem exhaustion, heavy concurrent traffic and provider behavior
 remain untested. M2 is inbound SMTP with bounded framing, STARTTLS reset,
 recipient validation, trace and authentication policy, then end-to-end
 durability and open-relay tests on isolated peers only.
+
+## M2 inbound SMTP — implemented for isolated testing
+
+Opt-in inbound listener, strict bounded framing, SMTP session transitions,
+STARTTLS, recipient routing, original-stream authentication and atomic
+delivery are in place. See [protocol support](protocol-support.md),
+[lab setup](operations.md#inbound-smtp-lab) and [limits](resource-budget.md).
+
+Local macOS arm64 evidence from src/smtp/tests.rs includes a verified
+STARTTLS upgrade with state reset, external recipient denial, multi-account
+and alias delivery, folded trace stripping, raw octet and dot preservation,
+size and quota rejection, low disk simulation and an injected SQLite
+failure. A child was killed after its client observed 250. Reopening the
+database recovered two memberships and the original 150 kB body across
+chunk boundaries. Synthetic DNS and a fresh Ed25519 signature exercised
+SPF, DKIM and DMARC, including a changed body and HELO fallback.
+
+The locked suite passed 25 tests. The sandbox denied both TCP and named
+Unix socket binds. Two listener tests remain unverified locally and run
+under CI with --include-ignored. Connected Unix socket pairs ran locally.
+Formatting, strict Clippy and a Linux x86_64 musl cross-build passed.
+Remote CI, native Linux, live DNS, public reachability and provider trials
+are unverified. No live mail sent. No public deployment approval.
+
+Next is M3 authenticated submission and the persistent relay queue.
+Preserve the acceptance transaction boundary, introduce restored-job
+holds and test ambiguous DATA outcomes against isolated peers.

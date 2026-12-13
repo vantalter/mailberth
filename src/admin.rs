@@ -1,5 +1,9 @@
 //! One bounded request per local connection. No network socket or remote auth.
-use crate::{Error, Result, config::Config, storage::Store};
+use crate::{
+    Error, Result,
+    config::Config,
+    storage::{Store, Writer},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -111,28 +115,34 @@ fn exchange(mut socket: UnixStream, action: Action, password: &str) -> Result<Re
     }
     Ok(reply)
 }
-fn execute(store: &mut Store, socket: &mut UnixStream) -> Result<String> {
+fn execute(store: &Writer, socket: &mut UnixStream) -> Result<String> {
     let action: Action = serde_json::from_slice(&read_frame(socket, REQUEST_LIMIT)?)
         .map_err(|_| Error::Invalid("admin request"))?;
     let secret = read_frame(socket, 1024)?;
-    let password = std::str::from_utf8(&secret).map_err(|_| Error::Invalid("password encoding"))?;
-    match action {
-        Action::AddDomain { domain, relay } => store.add_domain(&domain, &relay)?,
-        Action::Domains => return store.list(false),
-        Action::AddUser { login } => store.add_user(&login, password)?,
-        Action::Passwd { login } => store.change_password(&login, password)?,
-        Action::Disable { login } => store.disable(&login)?,
-        Action::Users => return store.list(true),
-        Action::Alias {
-            alias,
-            login,
-            allow_send,
-        } => store.add_alias(&alias, &login, allow_send)?,
-    }
-    Ok("ok\n".into())
+    store
+        .enqueue(move |store| {
+            let password =
+                std::str::from_utf8(&secret).map_err(|_| Error::Invalid("password encoding"))?;
+            match action {
+                Action::AddDomain { domain, relay } => store.add_domain(&domain, &relay)?,
+                Action::Domains => return store.list(false),
+                Action::AddUser { login } => store.add_user(&login, password)?,
+                Action::Passwd { login } => store.change_password(&login, password)?,
+                Action::Disable { login } => store.disable(&login)?,
+                Action::Users => return store.list(true),
+                Action::Alias {
+                    alias,
+                    login,
+                    allow_send,
+                } => store.add_alias(&alias, &login, allow_send)?,
+            }
+            Ok("ok\n".into())
+        })?
+        .blocking_recv()
+        .map_err(|_| Error::Busy)?
 }
 
-fn handle(store: &mut Store, mut socket: UnixStream) -> Result<()> {
+fn handle(store: &Writer, mut socket: UnixStream) -> Result<()> {
     authorize(&socket)?;
     let reply = match execute(store, &mut socket) {
         Ok(message) => Reply {
@@ -154,7 +164,7 @@ fn handle(store: &mut Store, mut socket: UnixStream) -> Result<()> {
 }
 pub fn serve(config: Config) -> Result<()> {
     let path = config.server.admin_socket.clone();
-    let mut store = Store::open(config)?;
+    let store = Writer::start(Store::open(config.clone())?)?;
     if path.try_exists()? {
         check_socket(&path)?;
         match UnixStream::connect(&path) {
@@ -164,8 +174,9 @@ pub fn serve(config: Config) -> Result<()> {
     }
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let _smtp = crate::smtp::start(config, store.clone())?;
     for incoming in listener.incoming() {
-        if handle(&mut store, incoming?).is_err() {
+        if handle(&store, incoming?).is_err() {
             eprintln!("admin connection failed");
         }
     }
@@ -175,7 +186,7 @@ pub fn serve(config: Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn call(store: &mut Store, action: Action, pass: &str) -> Reply {
+    fn call(store: &Writer, action: Action, pass: &str) -> Reply {
         let (server, client) = UnixStream::pair().unwrap();
         std::thread::scope(|scope| {
             let worker = scope.spawn(|| handle(store, server));
@@ -191,16 +202,16 @@ mod tests {
         c.server.data_dir = dir.path().join("data");
         c.server.admin_socket = dir.path().join("run/admin.sock");
         Store::init(&c).unwrap();
-        let mut store = Store::open(c).unwrap();
+        let store = Writer::start(Store::open(c).unwrap()).unwrap();
         let (server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&u32::MAX.to_be_bytes()).unwrap();
-        handle(&mut store, server).unwrap();
+        handle(&store, server).unwrap();
         let rejected: Reply =
             serde_json::from_slice(&read_frame(&mut client, RESPONSE_LIMIT).unwrap()).unwrap();
         assert_eq!(rejected.code, 2);
         assert_eq!(
             call(
-                &mut store,
+                &store,
                 Action::AddDomain {
                     domain: "one.test".into(),
                     relay: "lab".into()
@@ -214,17 +225,17 @@ mod tests {
         let action = || Action::AddUser {
             login: login.into(),
         };
-        assert_eq!(call(&mut store, action(), "fixture").code, 0);
-        let duplicate = call(&mut store, action(), "private-value");
+        assert_eq!(call(&store, action(), "fixture").code, 0);
+        let duplicate = call(&store, action(), "private-value");
         assert_eq!(duplicate.code, 4);
         assert!(!duplicate.message.contains("private-value"));
         assert_eq!(
-            call(&mut store, Action::Users, "").message,
+            call(&store, Action::Users, "").message,
             "a@one.test\tenabled\n"
         );
         assert_eq!(
             call(
-                &mut store,
+                &store,
                 Action::Alias {
                     alias: "info@one.test".into(),
                     login: login.into(),
@@ -237,7 +248,7 @@ mod tests {
         );
         assert_eq!(
             call(
-                &mut store,
+                &store,
                 Action::Passwd {
                     login: login.into()
                 },
@@ -246,10 +257,18 @@ mod tests {
             .code,
             0
         );
-        assert!(store.authenticate(login, "rotated").unwrap().is_some());
+        assert!(
+            store
+                .enqueue(|s| s.authenticate("a@one.test", "rotated"))
+                .unwrap()
+                .blocking_recv()
+                .unwrap()
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
             call(
-                &mut store,
+                &store,
                 Action::Disable {
                     login: login.into()
                 },
@@ -259,7 +278,7 @@ mod tests {
             0
         );
         assert_eq!(
-            call(&mut store, Action::Users, "").message,
+            call(&store, Action::Users, "").message,
             "a@one.test\tdisabled\n"
         );
     }

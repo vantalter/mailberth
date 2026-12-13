@@ -1,13 +1,13 @@
 # minimaild
 
 Experimental Rust mail server for multiple domains on one small Linux host.
-External delivery will require an authenticated TLS relay. **No public mail
-listeners. Keep real mail and credentials out of this preview.**
+Inbound SMTP is opt-in. External delivery, submission and IMAP are disabled.
+**Use synthetic test mail only. Keep this preview off the public internet.**
 
 Run `cargo run --locked -- --help`, `cargo test --locked` and
 `scripts/baseline.sh`. Install rustup, a C toolchain and CMake for the
 development builds. Use only synthetic .test addresses, disposable databases
-and isolated fake peers. Never send mail in automated tests.
+and isolated fake peers. Never contact real mail services in automated tests.
 
 See [implementation status](docs/implementation-status.md),
 [operations](docs/operations.md) and [release gates](docs/release-gates.md).
@@ -30,6 +30,7 @@ target/debug/minimaild --config "$work/config.toml" check-config
 
 On a host that permits filesystem Unix sockets, run the admin service and
 provision accounts as described in [operations](docs/operations.md).
-Local message acceptance is a Rust library primitive. No SMTP delivery
-command is available. Run `cargo test --locked -- --include-ignored` on
-that host to include the listener integration test.
+The example leaves SMTP off. See the [inbound lab](docs/operations.md#inbound-smtp-lab)
+to enable it. Run `cargo test --locked -- --include-ignored` on a host
+that permits Unix and loopback TCP binds for both listener tests. See the
+[protocol matrix](docs/protocol-support.md) for current limitations.

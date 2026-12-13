@@ -1,11 +1,31 @@
-This preview has no supported production versions. Do not expose it to the
-internet or store important mail. Report security issues privately to the
-repository owner with a minimal synthetic reproducer. Do not post mail,
-password hashes, credentials or private keys. A monitored disclosure address
-and response policy must be established before release.
+# Security policy
 
-For M5 see the [review record](docs/m5-evidence.md#security-review) and
-[threat model](docs/threat-model.md). Run the locked dependency audit
-with an up-to-date RustSec database. Treat missing audit data, incomplete
-license review and unresolved high or critical findings as release blockers.
-The project does not accept live credentials or mailbox contents in reports.
+minimaild is experimental. No version is supported for production.
+Keep it isolated and use synthetic data. The current development branch
+is the focus for fixes. No response or backport schedule is guaranteed.
+
+## Report a vulnerability privately
+
+On GitHub, open **Security → Report a vulnerability** if available.
+Use the private form, including for suspected data loss, cross-account
+access, unintended relay, credential exposure or TLS failures.
+
+If the form is unavailable, request a private contact from a maintainer.
+A public request should say only “Please provide a private security
+contact.” Keep all details out of public issues, pull requests, forks
+and CI logs until a coordinated disclosure is agreed.
+
+Include the affected commit, OS, impact, expected behavior and a minimal
+reproducer using synthetic data on a system you control. Remove names,
+addresses, IPs, message bodies, authentication exchanges, password
+hashes, private keys and provider credentials. Never upload real mail,
+database or backup files. If a credential was exposed, revoke or rotate
+it immediately.
+
+## Review before release
+
+See the [M5 review](docs/m5-evidence.md#security-review) and
+[threat model](docs/threat-model.md). Recheck the locked dependencies
+against a current RustSec database. Missing advisory data, incomplete
+license review and unresolved high or critical findings block a
+production release.

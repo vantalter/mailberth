@@ -64,4 +64,12 @@ disposable databases, synthetic `.test` addresses and isolated fake peers.
 - [M5 verification](docs/m5-evidence.md) records local results and outstanding checks. See the [changelog](CHANGELOG.md) and [implementation history](docs/implementation-status.md) for milestone details.
 - [Security reporting](SECURITY.md) explains how to report issues privately.
 
-Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+## Contributing and licensing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow,
+synthetic test requirements and how to submit a change. Please follow
+the [code of conduct](CODE_OF_CONDUCT.md).
+
+You may use this project's code under either the [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE) license. Third-party dependencies have their
+own [license terms](docs/dependencies.md).

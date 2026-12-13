@@ -17,6 +17,13 @@ python3 scripts/package.py "$target"
 scripts/check-package.sh
 ```
 
+The [release workflow](../.github/workflows/hardening.yml) runs the native
+build and smoke tests on a schedule and by manual dispatch. Artifact
+uploads default to off. Only select the upload option after reviewing
+redistribution terms and the contents of the archive. Anyone signed in
+with [read access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+can download the resulting files.
+
 The last step needs systemd-analyze, OpenSSL and Python with ssl. It
 extracts the archive, checks the unit against the temporary binary, uses
 loopback IMAPS, rejects a mismatched pair, rotates a synthetic identity,

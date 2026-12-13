@@ -136,7 +136,8 @@ def main():
         shutil.copyfile(sbom, stage / "sbom.cdx.json")
         shutil.copyfile(binary, stage / "minimaild")
         for path in ["LICENSE-MIT", "LICENSE-APACHE", "README.md", "SECURITY.md",
-                     "CHANGELOG.md", "config/example.toml", "deploy/minimaild.service",
+                     "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
+                     "config/example.toml", "deploy/minimaild.service",
                      "deploy/renew-tls.sh", "deploy/sample-service.sh", *sorted(Path("docs").rglob("*.md"))]:
             dest = stage / path
             dest.parent.mkdir(parents=True, exist_ok=True)

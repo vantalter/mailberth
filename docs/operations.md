@@ -100,8 +100,11 @@ admin command may have committed. Inspect state before retrying.
 
 ## Backup and offline restore
 
-Create a fresh file in a separate private directory. Keep enough free disk
-for a full snapshot, the WAL and staging. The [SQLite backup API](https://www.sqlite.org/backup.html)
+Create a fresh file in a separate private directory outside `data_dir`;
+`backup create` refuses an output directory inside it. Keep enough free disk
+for a full snapshot, the WAL and staging. When the output shares the data
+filesystem, `backup create` fails with a space error rather than consume
+`min_free_disk_bytes`. The [SQLite backup API](https://www.sqlite.org/backup.html)
 runs in 128-page steps with a five-minute copy deadline. A valid snapshot
 needs both the database and its .sha256 sidecar. Discard an incomplete pair
 after investigating storage errors. Protect both files together. SHA-256
@@ -224,6 +227,9 @@ before forcing retries. A 4xx reply or early disconnect schedules another
 attempt. Manual retry expedites only deferred work within the same budget.
 
 * For `paused`, verify the endpoint, TLS chain, login and account limits.
+  Only authentication failures, certificate or name verification failures,
+  and a missing or permanently refused STARTTLS pause a profile. Network
+  errors during the TLS handshake and a 4xx STARTTLS reply are retried.
   Correct the files, restart if needed, then run `queue resume lab`.
 * For `uncertain` or restored `held` recipients, check provider logs by
   time, recipient and Message-ID. Reconcile usage after restore before

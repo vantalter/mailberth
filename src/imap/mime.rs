@@ -13,18 +13,28 @@ use std::borrow::Cow;
 pub(super) fn inspect(raw: &[u8], header_limit: usize) -> Result<()> {
     let mut head = 0;
     let mut fields = 0;
+    let mut top = true;
     let mut in_header = true;
     for line in raw.split_inclusive(|c| *c == b'\n') {
-        if in_header {
+        if line == b"\r\n" || line == b"\n" {
+            in_header = false;
+            top = false;
+            continue;
+        }
+        if top {
             head += line.len();
             if head > header_limit {
                 return Err(Error::Busy);
             }
-            if line == b"\r\n" || line == b"\n" {
-                in_header = false;
-            }
         }
-        if line.iter().take(128).any(|c| *c == b':') {
+        // Only header blocks count as fields: the top-level header and the
+        // block after each potential MIME boundary. Body text such as log
+        // lines or CSV must not exhaust the budget.
+        if line.starts_with(b"--") {
+            in_header = true;
+            continue;
+        }
+        if in_header && line.iter().take(128).any(|c| *c == b':') {
             fields += 1;
             if fields > 32768 {
                 return Err(Error::Busy);
@@ -127,14 +137,17 @@ fn structure(part: Option<MessagePart<'_>>, extended: bool, len: usize) -> Strin
         return format!("(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"8BIT\" {len})");
     };
     let kind = p.content_type();
+    // An untyped part the parser treats as an encapsulated message (a
+    // multipart/digest child) defaults to message/rfc822 (RFC 2046 5.1.5).
+    let digest = kind.is_none() && p.nested().is_some();
     let ty = kind
         .map(|c| c.ctype())
-        .unwrap_or("text")
+        .unwrap_or(if digest { "message" } else { "text" })
         .to_ascii_uppercase();
     let subtype = string(
         &kind
             .and_then(|c| c.subtype())
-            .unwrap_or("plain")
+            .unwrap_or(if digest { "rfc822" } else { "plain" })
             .to_ascii_uppercase(),
     );
     let mut out = String::from("(");
@@ -166,7 +179,10 @@ fn structure(part: Option<MessagePart<'_>>, extended: bool, len: usize) -> Strin
         ));
         if ty == "TEXT" {
             out.push_str(&format!(" {}", lines(p.raw_body())));
-        } else if let Some(nested) = p.nested() {
+        } else if ty == "MESSAGE"
+            && subtype == "\"RFC822\""
+            && let Some(nested) = p.nested()
+        {
             let root = Some(nested.root_part());
             out.push_str(&format!(
                 " {} {} {}",
@@ -390,9 +406,12 @@ impl Session<'_> {
                 .map_err(|_| Error::Integrity)?;
             let mut row = entries[i].clone();
             let raw = if load {
-                self.writer()
-                    .run(move |s| s.imap_bytes(auth, k, id))
-                    .await?
+                // Expunged by another session but still in this view:
+                // omit it instead of failing the whole command (RFC 2180 4.1).
+                match self.writer().run(move |s| s.imap_bytes(auth, k, id)).await {
+                    Err(Error::Missing) => continue,
+                    r => r?,
+                }
             } else {
                 Vec::new()
             };
@@ -418,7 +437,9 @@ impl Session<'_> {
                         )
                     })
                     .await?;
-                let (_, flags) = result.into_iter().next().ok_or(Error::Missing)?;
+                let Some((_, flags)) = result.into_iter().next() else {
+                    continue;
+                };
                 changed = flags != row.flags;
                 row.flags = flags.clone();
                 self.selected.as_mut().ok_or(Error::Auth)?.entries[i].flags = flags;

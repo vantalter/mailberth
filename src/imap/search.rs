@@ -187,7 +187,11 @@ impl Session<'_> {
             let id = entry.uid;
             let seq = i as u32 + 1;
             let raw = if scan {
-                writer.run(move |s| s.imap_bytes(auth, k, id)).await?
+                // Expunged by another session: treat as a non-match.
+                match writer.run(move |s| s.imap_bytes(auth, k, id)).await {
+                    Err(Error::Missing) => continue,
+                    r => r?,
+                }
             } else {
                 Vec::new()
             };

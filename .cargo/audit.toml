@@ -1,0 +1,10 @@
+# cargo-audit configuration. Every ignored advisory needs a reason and a
+# condition for removing it. See docs/dependencies.md.
+[advisories]
+ignore = [
+    # chrono is unmaintained (informational; no known vulnerability).
+    # imap-codec/imap-types 1.0 and the 2.0 alphas expose chrono in their
+    # public API, so it cannot be removed without replacing the IMAP codec.
+    # Remove this entry once imap-types ships without chrono.
+    "RUSTSEC-2026-0543",
+]

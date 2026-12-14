@@ -252,6 +252,18 @@ pub fn doctor(
 }
 
 pub fn serve(config: Config) -> Result<()> {
+    // Install the process-wide SIGHUP handler before slow startup work
+    // (integrity check, migration, recovery). Otherwise an early reload
+    // request hits the default action and terminates the daemon.
+    {
+        let early = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()?;
+        let _guard = early.enter();
+        drop(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::hangup(),
+        )?);
+    }
     let path = config.server.admin_socket.clone();
     let store = Writer::start(Store::open(config.clone())?)?;
     if path.try_exists()? {

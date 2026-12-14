@@ -242,5 +242,9 @@ fn next_validity(db: &Connection) -> Result<i64> {
         [],
         |r| r.get(0),
     )
-    .map_err(|_| Error::Integrity)
+    .map_err(|e| match e {
+        // The 32-bit UIDVALIDITY counter is exhausted.
+        rusqlite::Error::QueryReturnedNoRows => Error::Integrity,
+        e => e.into(),
+    })
 }

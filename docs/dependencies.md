@@ -84,3 +84,9 @@ components and the three missing notices in the [review](m5-evidence.md)
 before distribution. The audit uses [RustSec](https://rustsec.org/) via
 cargo-audit 0.23.0 as a separate build tool. Run `cargo audit --deny warnings`
 with a fresh database. Review every warning, document fixes and rerun.
+
+`.cargo/audit.toml` lists the advisories accepted after review:
+
+| Advisory | Crate | Reason | Remove when |
+| --- | --- | --- | --- |
+| [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | chrono 0.4.46 (unmaintained) | Informational only. Required by imap-codec and imap-types 1.0 and 2.0 alphas, whose public API uses chrono types. | imap-types releases without chrono, or the IMAP codec is replaced. |

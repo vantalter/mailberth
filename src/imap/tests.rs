@@ -702,3 +702,55 @@ async fn slow_append_clients_release_capacity_on_disconnect() {
     other.append("INBOX", MAIL).await;
     assert!(other.ok("SELECT INBOX").await.contains("* 1 EXISTS"));
 }
+
+#[test]
+fn inspect_ignores_colons_in_body_text() {
+    let mut raw = String::from("Subject: log\r\n\r\n");
+    for _ in 0..40_000 {
+        raw.push_str("a:\r\n");
+    }
+    assert!(mime::inspect(raw.as_bytes(), 65536).is_ok());
+    let mut headers =
+        String::from("Subject: x\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n");
+    for _ in 0..40_000 {
+        headers.push_str("X-A: 1\r\n");
+    }
+    assert!(mime::inspect(headers.as_bytes(), 65536).is_err());
+}
+
+#[tokio::test]
+async fn bodystructure_message_global_is_basic() {
+    let mut lab = Lab::new();
+    let tls = lab.enable_tls();
+    let mut c = Client::login(&lab, &tls).await;
+    let body = format!(
+        "From: a@one.test\r\nContent-Type: multipart/mixed; boundary=xyz\r\n\r\n--xyz\r\nContent-Type: message/global\r\n\r\n{MAIL}\r\n--xyz--\r\n"
+    );
+    c.append("INBOX", &body).await;
+    c.ok("SELECT INBOX").await;
+    let r = c.ok("FETCH 1 BODYSTRUCTURE").await;
+    assert!(
+        r.contains("\"MESSAGE\" \"GLOBAL\"") && !r.contains("Folded"),
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn fetch_and_search_skip_messages_expunged_elsewhere() {
+    let mut lab = Lab::new();
+    let tls = lab.enable_tls();
+    let mut a = Client::login(&lab, &tls).await;
+    let mut b = Client::login(&lab, &tls).await;
+    a.append("INBOX", MAIL).await;
+    a.append("INBOX", MAIL).await;
+    a.ok("SELECT INBOX").await;
+    b.ok("SELECT INBOX").await;
+    a.ok("STORE 1 +FLAGS.SILENT (\\Deleted)").await;
+    a.ok("EXPUNGE").await;
+    // B has not been told about the expunge; sequence 1 is still UID 1.
+    let r = b.ok("FETCH 1:2 (UID BODY.PEEK[HEADER])").await;
+    assert!(r.contains("* 2 FETCH") && !r.contains("* 1 FETCH"), "{r}");
+    let r = b.ok("FETCH 1:2 BODY[TEXT]").await;
+    assert!(r.contains("* 2 FETCH") && !r.contains("* 1 FETCH"), "{r}");
+    assert!(b.ok("SEARCH TEXT hello").await.contains("* SEARCH 2\r\n"));
+}

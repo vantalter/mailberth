@@ -7,7 +7,7 @@ host. It runs as a single binary, `minimaild`, and stores mailboxes and
 the outbound queue in SQLite. Local mail stays on the host. External
 delivery goes through a configured SMTP relay.
 
-**M5 hardening preview · 0.1.0-dev** <!-- x-release-please-version -->
+**Preview · 0.1.0-dev** <!-- x-release-please-version -->
 Use synthetic mail in an isolated lab. Keep this build off the public internet.
 Native Linux validation, client interoperability, the dependency audit and
 a one-domain pilot remain open [release gates](docs/release-gates.md).
@@ -83,7 +83,7 @@ disposable databases, synthetic `.test` addresses and isolated fake peers.
 - [Release Please](docs/deployment.md#release-pull-requests) prepares version and changelog PRs. Publication is manual.
 - [Operations](docs/operations.md) covers backups, offline restore and queue recovery.
 - [Linux deployment](docs/deployment.md) covers packaging, systemd, certificate renewal, Maildir export, upgrades and rollback.
-- [M5 verification](docs/m5-evidence.md) records local results and outstanding checks. See the [changelog](CHANGELOG.md) and [implementation history](docs/implementation-status.md) for milestone details.
+- [Verification evidence](docs/m5-evidence.md) records local results and outstanding checks. See the [changelog](CHANGELOG.md) and [implementation history](docs/implementation-status.md) for earlier development history.
 - [Security reporting](SECURITY.md) explains how to report issues privately.
 
 ## Contributing and licensing

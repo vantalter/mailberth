@@ -20,6 +20,35 @@ Keep MX unchanged until all gates pass.
 See the [Linux rehearsal and pilot runbook](deployment.md) for systemd,
 renewal, alert response, upgrades and recovery exercises.
 
+## Homebrew service
+
+Follow the [Homebrew setup](../README.md#homebrew) first. Installation
+leaves initialization and startup to the operator. To build the latest
+`main` instead of the pinned preview, use
+`brew install --HEAD vantalter/mailberth/mailberth` at the install step.
+
+After `minimaild doctor` succeeds, run the service under the same account
+that initialized the store. Use one instance per database.
+
+```sh
+brew services start mailberth
+minimaild status --json
+brew services stop mailberth
+```
+
+Startup is asynchronous. If the socket is unavailable, check
+`brew services info mailberth` and `$(brew --prefix)/var/log/mailberth.log`.
+The socket lives at `$(brew --prefix)/var/mailberth/run/admin.sock`.
+Use the same account for all CLI commands. Avoid `sudo`. Use high loopback
+ports for protocol tests. Restart with `brew services restart mailberth`
+after editing configuration. A CLI `--config` override affects only that
+invocation.
+
+Keep a verified backup outside the data directory before upgrades.
+Homebrew preserves existing config files and may install a new example
+with a `.default` suffix. Stop the service before uninstalling.
+Configuration and mail under the Homebrew prefix persist after uninstall.
+
 ## Local administration
 
 Use the [README setup](../README.md#local-preview) with a short path, a

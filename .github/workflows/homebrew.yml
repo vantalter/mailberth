@@ -1,0 +1,30 @@
+name: Homebrew
+
+on:
+  push:
+    branches: [main]
+    paths: [Formula/mailberth.rb, .github/workflows/homebrew.yml]
+  pull_request:
+    paths: [Formula/mailberth.rb, .github/workflows/homebrew.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  formula:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the formula from this checkout
+        run: |
+          brew tap vantalter/mailberth "$GITHUB_WORKSPACE"
+          brew install --build-from-source vantalter/mailberth/mailberth
+      - name: Test with an isolated database
+        run: brew test vantalter/mailberth/mailberth

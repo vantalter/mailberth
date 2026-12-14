@@ -36,6 +36,13 @@ maintenance changes can finish without opening a PR.
 Stay on the alpha series until a reviewed configuration change. The
 [release gates](release-gates.md) still apply before v1.
 
+The [Homebrew formula](../Formula/mailberth.rb) pins a source commit
+for the initial preview. After publishing a new version, update the
+formula in a separate PR. Set `version` to the released Cargo version
+and `revision` to the full commit ID from `git rev-parse 'vX.Y.Z^{commit}'`,
+substituting the actual tag. The [Homebrew check](../.github/workflows/homebrew.yml)
+installs the proposed formula on macOS and runs its isolated CLI test.
+
 ## Build and verify
 
 Use the pinned Rust toolchain, a native C/C++ toolchain, CMake and Python

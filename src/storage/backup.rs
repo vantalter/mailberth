@@ -115,7 +115,7 @@ pub fn create(config: &Config, output: &Path) -> Result<()> {
     let dir = output.parent().ok_or(Error::Invalid("output path"))?;
     private_dir(dir, false)?;
     let manifest = suffix(output, ".sha256");
-    if fs::canonicalize(dir)? == fs::canonicalize(&config.server.data_dir)?
+    if fs::canonicalize(dir)?.starts_with(fs::canonicalize(&config.server.data_dir)?)
         || output.try_exists()?
         || manifest.try_exists()?
     {
@@ -128,6 +128,19 @@ pub fn create(config: &Config, output: &Path) -> Result<()> {
         let _reader = super::snapshot_lock(config, false)?;
         let source = connect(&config.database(), false)?;
         schema(&source)?;
+        // A snapshot on the data filesystem must not consume the reserve
+        // that live deliveries depend on.
+        {
+            use std::os::unix::fs::MetadataExt;
+            if fs::metadata(dir)?.dev() == fs::metadata(&config.server.data_dir)?.dev() {
+                let size: i64 = source.query_row(
+                    "SELECT page_count*page_size FROM pragma_page_count(), pragma_page_size()",
+                    [],
+                    |r| r.get(0),
+                )?;
+                config.space(u64::try_from(size).unwrap_or(u64::MAX))?;
+            }
+        }
         let backup = Backup::new(&source, &mut dest)?;
         let start = Instant::now();
         loop {

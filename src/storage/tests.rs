@@ -223,6 +223,21 @@ fn live_backup_offline_restore_and_repeated_rotation() {
     s.accept_local(&[A, B], MESSAGE).unwrap();
     backup::create(&c, &path).unwrap();
     assert!(backup::create(&c, &path).is_err());
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let inner = c.server.data_dir.join("snaps");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&inner)
+            .unwrap();
+        let nested = backup::create(&c, &inner.join("snapshot"));
+        assert!(matches!(nested, Err(Error::Conflict)), "{nested:?}");
+        std::fs::remove_dir(&inner).unwrap();
+        let mut tight = c.clone();
+        tight.storage.min_free_disk_bytes = u64::MAX;
+        let reserve = backup::create(&tight, &dir.path().join("tight"));
+        assert!(matches!(reserve, Err(Error::Space)), "{reserve:?}");
+    }
     backup::verify(&path).unwrap();
     assert!(matches!(backup::restore(&c, &path), Err(Error::Conflict)));
     s.accept_local(&[A, B], MESSAGE).unwrap();

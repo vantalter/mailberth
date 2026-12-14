@@ -93,7 +93,12 @@ async fn secure(io: Channel, p: &Profile) -> Result<Channel> {
         .connector
         .connect(name, io.into_inner())
         .await
-        .map_err(|_| Error::Invalid("relay TLS"))?;
+        .map_err(|e| match e.kind() {
+            // rustls reports certificate, name and protocol-alert failures as
+            // InvalidData; anything else is a transient transport failure.
+            std::io::ErrorKind::InvalidData => Error::Invalid("relay TLS"),
+            kind => Error::Io(kind),
+        })?;
     Ok(BufReader::new(Box::new(tls)))
 }
 
@@ -203,8 +208,14 @@ pub(super) async fn send(
         return Err(Error::Busy);
     }
     if !p.implicit {
-        if !caps.starttls || command(&mut io, "STARTTLS").await?.code != 220 {
+        if !caps.starttls {
             return Err(Error::Invalid("missing relay STARTTLS"));
+        }
+        match command(&mut io, "STARTTLS").await?.code {
+            220 => {}
+            // RFC 3207: 454 means TLS is temporarily unavailable; retry later.
+            400..=499 => return Err(Error::Busy),
+            _ => return Err(Error::Invalid("missing relay STARTTLS")),
         }
         io = secure(io, p).await?;
         caps = command(&mut io, &ehlo).await?;

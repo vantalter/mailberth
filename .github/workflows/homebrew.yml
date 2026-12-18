@@ -3,9 +3,9 @@ name: Homebrew
 on:
   push:
     branches: [main]
-    paths: [Formula/mailberth.rb, .github/workflows/homebrew.yml]
+    paths: [Formula/mailberth-cli.rb, .github/workflows/homebrew.yml]
   pull_request:
-    paths: [Formula/mailberth.rb, .github/workflows/homebrew.yml]
+    paths: [Formula/mailberth-cli.rb, .github/workflows/homebrew.yml]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,6 @@ jobs:
       - name: Install the formula from this checkout
         run: |
           brew tap vantalter/mailberth "$GITHUB_WORKSPACE"
-          brew install --build-from-source vantalter/mailberth/mailberth
+          brew install --build-from-source vantalter/mailberth/mailberth-cli
       - name: Test with an isolated database
-        run: brew test vantalter/mailberth/mailberth
+        run: brew test vantalter/mailberth/mailberth-cli

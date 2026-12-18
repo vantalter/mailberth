@@ -36,7 +36,7 @@ maintenance changes can finish without opening a PR.
 Stay on the alpha series until a reviewed configuration change. The
 [release gates](release-gates.md) still apply before v1.
 
-The [Homebrew formula](../Formula/mailberth.rb) pins a source commit
+The [Homebrew formula](../Formula/mailberth-cli.rb) pins a source commit
 for the initial preview. After publishing a new version, update the
 formula in a separate PR. Set `version` to the released Cargo version
 and `revision` to the full commit ID from `git rev-parse 'vX.Y.Z^{commit}'`,

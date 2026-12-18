@@ -25,22 +25,22 @@ renewal, alert response, upgrades and recovery exercises.
 Follow the [Homebrew setup](../README.md#homebrew) first. Installation
 leaves initialization and startup to the operator. To build the latest
 `main` instead of the pinned preview, use
-`brew install --HEAD vantalter/mailberth/mailberth` at the install step.
+`brew install --HEAD vantalter/mailberth/mailberth-cli` at the install step.
 
-After `minimaild doctor` succeeds, run the service under the same account
+After `mailberth doctor` succeeds, run the service under the same account
 that initialized the store. Use one instance per database.
 
 ```sh
-brew services start mailberth
-minimaild status --json
-brew services stop mailberth
+brew services start mailberth-cli
+mailberth status --json
+brew services stop mailberth-cli
 ```
 
 Startup is asynchronous. If the socket is unavailable, check
-`brew services info mailberth` and `$(brew --prefix)/var/log/mailberth.log`.
+`brew services info mailberth-cli` and `$(brew --prefix)/var/log/mailberth.log`.
 The socket lives at `$(brew --prefix)/var/mailberth/run/admin.sock`.
 Use the same account for all CLI commands. Avoid `sudo`. Use high loopback
-ports for protocol tests. Restart with `brew services restart mailberth`
+ports for protocol tests. Restart with `brew services restart mailberth-cli`
 after editing configuration. A CLI `--config` override affects only that
 invocation.
 

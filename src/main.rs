@@ -13,7 +13,7 @@ use std::{
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(name = "mailberth", version, about)]
 struct Cli {
     #[arg(long, global = true, default_value = "/etc/minimaild/config.toml")]
     config: PathBuf,

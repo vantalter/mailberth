@@ -14,20 +14,20 @@ a one-domain pilot remain open [release gates](docs/release-gates.md).
 
 ## Homebrew
 
-The [Mailberth formula](Formula/mailberth.rb) builds the preview from
-a pinned Git commit. It installs the `minimaild` command and a private
+The [Mailberth CLI formula](Formula/mailberth-cli.rb) builds the preview
+from a pinned Git commit. It installs the `mailberth` command and a private
 administration configuration with all mail listeners disabled.
 
 ```sh
 brew tap vantalter/mailberth https://github.com/vantalter/mailberth.git
-brew install vantalter/mailberth/mailberth
-minimaild init
-minimaild doctor
+brew install vantalter/mailberth/mailberth-cli
+mailberth init
+mailberth doctor
 ```
 
 Run `init` once per database, as your regular user. The Homebrew build
 reads `$(brew --prefix)/etc/mailberth/config.toml` and keeps its data
-in `$(brew --prefix)/var/mailberth`. Run `minimaild serve` in the
+in `$(brew --prefix)/var/mailberth`. Run `mailberth serve` in the
 foreground or use [Homebrew services](docs/operations.md#homebrew-service).
 
 ## Local preview

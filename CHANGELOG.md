@@ -1,4 +1,13 @@
-# M5 development baseline
+# Changelog
+
+## 0.1.0-alpha.1 (2026-12-18)
+
+
+### Bug Fixes
+
+* rename Homebrew formula to mailberth-cli ([#2](https://github.com/vantalter/mailberth/issues/2)) ([4070cbb](https://github.com/vantalter/mailberth/commit/4070cbb1fd759815d38ef12d719a63c792d39c74))
+
+## M5 development baseline
 
 Version 0.1.0-dev targets isolated evaluation. No production release or
 supported public deployment. M4 databases keep schema 3. See the

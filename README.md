@@ -7,7 +7,7 @@ host. It runs as a single binary, `minimaild`, and stores mailboxes and
 the outbound queue in SQLite. Local mail stays on the host. External
 delivery goes through a configured SMTP relay.
 
-**Preview · 0.1.0-dev** <!-- x-release-please-version -->
+**Preview · 0.1.0-alpha.1** <!-- x-release-please-version -->
 Use synthetic mail in an isolated lab. Keep this build off the public internet.
 Native Linux validation, client interoperability, the dependency audit and
 a one-domain pilot remain open [release gates](docs/release-gates.md).

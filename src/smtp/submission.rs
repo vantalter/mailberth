@@ -51,6 +51,7 @@ pub(super) fn plain(value: &str) -> Option<(Secret, Secret)> {
     }
     None
 }
+#[cfg(feature = "fuzzing")]
 pub(super) fn decode_plain(raw: &str) -> Option<(Secret, Secret)> {
     plain(&decode(raw)?)
 }

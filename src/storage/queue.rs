@@ -146,7 +146,8 @@ impl Store {
                 continue;
             }
             let row=tx.query_row("SELECT q.next_attempt_at,q.submission_id FROM queue_recipients q JOIN submissions s ON q.submission_id=s.id
-              WHERE state IN ('pending','deferred') AND s.relay_id=? AND next_attempt_at<=? AND expires_at>? ORDER BY next_attempt_at,q.id LIMIT 1",(id,t,t),|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional()?;
+              JOIN accounts a ON a.id=s.account_id JOIN domains d ON d.id=a.domain_id
+              WHERE state IN ('pending','deferred') AND a.enabled=1 AND d.enabled=1 AND s.relay_id=? AND next_attempt_at<=? AND expires_at>? ORDER BY next_attempt_at,q.id LIMIT 1",(id,t,t),|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional()?;
             if let Some((time, sid)) = row
                 && candidate
                     .as_ref()
@@ -251,6 +252,15 @@ impl Store {
 impl Store {
     pub(crate) fn maintain(&mut self, t: i64) -> Result<()> {
         recover(&mut self.db, t, false)?;
+        // Disabling is permanent: drop the account's unsent mail and skip its notices,
+        // so the relay stops sending and the submissions can complete.
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE queue_recipients SET state='expired',updated_at=?,diagnostic='account disabled'
+            WHERE state IN ('pending','deferred') AND submission_id IN (SELECT s.id FROM submissions s
+            JOIN accounts a ON a.id=s.account_id JOIN domains d ON d.id=a.domain_id WHERE a.enabled=0 OR d.enabled=0)",[t])?;
+        tx.execute("UPDATE local_notices SET delivered_at=? WHERE delivered_at IS NULL AND recipient_id IN (SELECT q.id
+            FROM queue_recipients q JOIN submissions s ON s.id=q.submission_id JOIN accounts a ON a.id=s.account_id WHERE a.enabled=0)",[t])?;
+        tx.commit()?;
         // A quota-blocked account must not prevent notices to other accounts.
         let pending=self.db.prepare("SELECT n.recipient_id,n.kind,n.reason,n.created_at,s.header_id,q.recipient,a.login,a.id,m.id
             FROM local_notices n JOIN queue_recipients q ON q.id=n.recipient_id JOIN submissions s ON s.id=q.submission_id

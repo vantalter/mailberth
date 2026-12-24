@@ -1,0 +1,43 @@
+[package]
+name = "minimaild-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+minimaild = { path = "..", features = ["fuzzing"] }
+
+# Kept out of the main build and its lockfile.
+[workspace]
+
+[[bin]]
+name = "smtp_command"
+path = "fuzz_targets/smtp_command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth_plain"
+path = "fuzz_targets/auth_plain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "submission_headers"
+path = "fuzz_targets/submission_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "author"
+path = "fuzz_targets/author.rs"
+test = false
+doc = false
+bench = false

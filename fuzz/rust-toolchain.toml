@@ -1,0 +1,3 @@
+# libFuzzer instrumentation needs nightly.
+[toolchain]
+channel = "nightly"

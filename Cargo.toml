@@ -7,6 +7,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "Experimental mail server with inbound SMTP, authenticated submission, relay delivery and native IMAP."
 
+[features]
+# Exposes parser entry points for the fuzz/ crate. Never enable in a release build.
+fuzzing = []
+
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 

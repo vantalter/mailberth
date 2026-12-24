@@ -76,8 +76,14 @@ Local code and regression review covered the following areas.
 * Four deterministic mutation tests ran 4,096 iterations each plus seeds.
   Inputs cover SMTP commands, AUTH decoding, header rewriting, DATA
   framing, relay replies, IMAP literals/sets/sections and nested MIME.
-  No assertion failures or panics in this sample. Coverage-guided fuzzing,
-  extended corpus review and independent conformance are outstanding.
+  No assertion failures or panics in this sample.
+* 2026-12-24: coverage-guided fuzzing with cargo-fuzz 0.13.2 on nightly,
+  arm64 macOS. The [fuzz targets](../fuzz) cover SMTP command lines, AUTH
+  PLAIN decoding, From validation and submission header rewriting. Each
+  target ran 120 seconds from synthetic seeds, about 380,000 to 400,000
+  inputs each, with no crashes. DATA framing, relay replies and IMAP input
+  are not yet fuzz targets. Longer runs, extended corpus review and
+  independent conformance are outstanding.
 * Target-filtered Cargo license policy accepted 208 dependencies on x86_64
   Linux musl and GNU, 207 on aarch64 GNU. The packaged crates for
   asn1-rs-impl 0.2.0, imap-codec 1.0.0 and imap-types 1.0.0 declare MIT OR
@@ -89,6 +95,10 @@ Local code and regression review covered the following areas.
   no clean audit result. The [release workflow](../.github/workflows/hardening.yml)
   requires an online audit and runs native package checks on schedule or
   manual dispatch. No remote workflow result is claimed.
+* 2026-12-24: cargo-audit 0.23.0 with `--deny warnings` passed against a
+  freshly fetched advisory database of 1,691 advisories, scanning 278 crates.
+  The one ignored advisory, RUSTSEC-2026-0543 (chrono unmaintained), is
+  explained in [`.cargo/audit.toml`](../.cargo/audit.toml).
 
 Production sign-off requires the [open gates](release-gates.md) and an
 approved [host and pilot record](deployment.md#one-domain-pilot-gate).

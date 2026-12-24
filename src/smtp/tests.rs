@@ -1095,3 +1095,51 @@ async fn shutdown_closes_idle_smtp_and_shares_connection_limits() {
     c.send(b"", 421).await;
     c.closed().await;
 }
+
+#[test]
+fn ipv6_clients_share_limits_per_64() {
+    let parse = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+    assert_eq!(network(parse("192.0.2.7")), parse("192.0.2.7"));
+    assert_eq!(network(parse("::ffff:192.0.2.7")), parse("192.0.2.7"));
+    assert_eq!(
+        network(parse("2001:db8:0:1:aaaa::1")),
+        parse("2001:db8:0:1::")
+    );
+    let mut lab = Lab::new();
+    lab.settings().config.limits.max_connections_per_ip = 1;
+    let _first = lab
+        .server
+        .reserve(parse("2001:db8::1"), Mode::Implicit)
+        .unwrap();
+    assert!(
+        lab.server
+            .reserve(parse("2001:db8::2"), Mode::Implicit)
+            .is_none()
+    );
+    assert!(
+        lab.server
+            .reserve(parse("2001:db8:0:1::1"), Mode::Implicit)
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn auth_backoff_follows_the_client_network() {
+    use zeroize::Zeroizing;
+    let lab = Lab::new();
+    let guess = |peer: &str, user: &str| {
+        submission::verify(
+            &lab.server,
+            peer.parse().unwrap(),
+            Zeroizing::new(user.into()),
+            Zeroizing::new("wrong".into()),
+        )
+    };
+    assert!(matches!(guess("2001:db8::1", "a@one.test").await, Ok(None)));
+    // Another address in the same /64, guessing another account, still waits.
+    assert!(guess("2001:db8::2", "b@one.test").await.is_err());
+    assert!(matches!(
+        guess("2001:db8:0:1::1", "b@one.test").await,
+        Ok(None)
+    ));
+}

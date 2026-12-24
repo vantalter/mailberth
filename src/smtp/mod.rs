@@ -2,6 +2,8 @@
 mod auth;
 pub(crate) mod codec;
 mod data;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 pub(crate) mod session;
 pub(crate) mod submission;
 #[cfg(test)]
@@ -56,6 +58,15 @@ impl Drop for Slot {
     }
 }
 
+/// The unit for per-client limits. One IPv6 host usually controls a whole /64,
+/// so its addresses share one budget.
+pub(crate) fn network(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !(u128::MAX >> 64)).into()),
+        v4 => v4,
+    }
+}
+
 // Drop the watch borrow before the caller awaits any protocol writes.
 pub(crate) async fn wait_for_stop(stop: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = stop.wait_for(|value| *value).await;
@@ -72,6 +83,7 @@ impl Server {
         }
     }
     fn reserve(self: &Arc<Self>, ip: IpAddr, mode: Mode) -> Option<Slot> {
+        let ip = network(ip);
         let mut clients = self.clients.lock().ok()?;
         let limits = &self.config.limits;
         let protocol = if mode == Mode::StartTls {

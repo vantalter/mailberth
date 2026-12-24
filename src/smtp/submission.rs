@@ -19,6 +19,15 @@ pub(super) struct Throttle {
     hashing: Arc<tokio::sync::Mutex<()>>,
 }
 type Secret = Zeroizing<String>;
+
+// A client network may wait up to about 17 minutes between guesses. An account
+// waits at most 32 seconds, so guessing from many networks cannot lock its
+// owner out for long.
+const MAX_DOUBLINGS: [u32; 2] = [12, 7];
+const FORGET: Duration = Duration::from_secs(3600);
+fn backoff(failures: u32, max_doublings: u32) -> Duration {
+    Duration::from_millis(250 << failures.min(max_doublings))
+}
 async fn challenge(io: &mut Channel, question: &str) -> io::Result<Secret> {
     reply(io, question).await?;
     let mut raw = Zeroizing::new(Vec::new());
@@ -31,6 +40,19 @@ fn decode(raw: &str) -> Option<Secret> {
     Some(Zeroizing::new(
         String::from_utf8(STANDARD.decode(raw).ok()?).ok()?,
     ))
+}
+/// RFC 4616 PLAIN without an authorization identity.
+pub(super) fn plain(value: &str) -> Option<(Secret, Secret)> {
+    let mut parts = value.split('\0');
+    if let (Some(""), Some(user), Some(password), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    {
+        return Some((Zeroizing::new(user.into()), Zeroizing::new(password.into())));
+    }
+    None
+}
+pub(super) fn decode_plain(raw: &str) -> Option<(Secret, Secret)> {
+    plain(&decode(raw)?)
 }
 async fn credentials(io: &mut Channel, arg: &str) -> io::Result<Option<(Secret, Secret)>> {
     let (mechanism, data) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -48,15 +70,7 @@ async fn credentials(io: &mut Channel, arg: &str) -> io::Result<Option<(Secret, 
         return Ok(None);
     };
     if mechanism.eq_ignore_ascii_case("PLAIN") {
-        let mut parts = value.split('\0');
-        if let (Some(""), Some(user), Some(password), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        {
-            return Ok(Some((
-                Zeroizing::new(user.into()),
-                Zeroizing::new(password.into()),
-            )));
-        }
+        return Ok(plain(&value));
     } else if let Some(password) = decode(&challenge(io, "334 UGFzc3dvcmQ6").await?) {
         return Ok(Some((value, password)));
     }
@@ -93,17 +107,20 @@ pub(crate) async fn verify(
     user: Secret,
     secret: Secret,
 ) -> Result<Option<(i64, i64)>> {
-    let keys = [peer.to_string(), address(&user).unwrap_or_default()];
+    let keys = [
+        super::network(peer).to_string(),
+        address(&user).unwrap_or_default(),
+    ];
 
     {
         let Ok(mut failures) = server.auth.failures.lock() else {
             return Err(Error::Busy);
         };
-        failures.retain(|_, (last, _)| last.elapsed() < Duration::from_secs(600));
-        if keys.iter().any(|k| {
+        failures.retain(|_, (last, _)| last.elapsed() < FORGET);
+        if keys.iter().zip(MAX_DOUBLINGS).any(|(k, cap)| {
             failures
                 .get(k)
-                .is_some_and(|(when, n)| when.elapsed() < Duration::from_millis(250 << (*n).min(7)))
+                .is_some_and(|(when, n)| when.elapsed() < backoff(*n, cap))
         }) {
             return Err(Error::Busy);
         }
@@ -142,7 +159,7 @@ pub(crate) async fn verify(
 
 // Require the parser and a conservative single-mailbox grammar to agree.
 // A forgiving MIME parser alone may ignore a second malformed address.
-fn author(value: &str) -> Result<String> {
+pub(super) fn author(value: &str) -> Result<String> {
     let mailbox = if let Some((display, addr)) = value.split_once('<') {
         let name = display.trim();
         let valid = if name.starts_with('"') {
@@ -321,4 +338,16 @@ async fn saturated_auth_rejects_burst_without_queueing_hashes() {
     }
     drop(gate);
     assert!(lab.server.auth.failures.lock().unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn backoff_caps_differ_for_networks_and_accounts() {
+    assert_eq!(backoff(0, MAX_DOUBLINGS[0]), Duration::from_millis(250));
+    assert_eq!(
+        backoff(40, MAX_DOUBLINGS[0]),
+        Duration::from_millis(1_024_000)
+    );
+    assert_eq!(backoff(40, MAX_DOUBLINGS[1]), Duration::from_secs(32));
+    assert!(FORGET > backoff(u32::MAX, MAX_DOUBLINGS[0]));
 }

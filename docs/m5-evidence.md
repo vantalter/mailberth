@@ -95,6 +95,10 @@ Local code and regression review covered the following areas.
   no clean audit result. The [release workflow](../.github/workflows/hardening.yml)
   requires an online audit and runs native package checks on schedule or
   manual dispatch. No remote workflow result is claimed.
+* 2026-12-24: cargo-audit 0.23.0 with `--deny warnings` passed against a
+  freshly fetched advisory database of 1,691 advisories, scanning 278 crates.
+  The one ignored advisory, RUSTSEC-2026-0543 (chrono unmaintained), is
+  explained in [`.cargo/audit.toml`](../.cargo/audit.toml).
 
 Production sign-off requires the [open gates](release-gates.md) and an
 approved [host and pilot record](deployment.md#one-domain-pilot-gate).

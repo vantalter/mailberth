@@ -472,6 +472,45 @@ fn queue_restart_fencing_notice_reserve_and_gc() {
 }
 
 #[test]
+fn disabled_account_stops_relay_and_releases_queue() {
+    let (_dir, mut s) = setup();
+    enable_relay(&mut s);
+    submit(&mut s, false).unwrap();
+    submit(&mut s, false).unwrap();
+    // A failed recipient whose notice is still pending when the account is disabled.
+    let job = s.claim(queue::now()).unwrap().unwrap();
+    s.outcome(&job.token, None, "rcpt", Some(550), None, None)
+        .unwrap();
+    s.disable(A).unwrap();
+    let t = queue::now();
+    assert!(s.claim(t).unwrap().is_none());
+    s.maintain(t).unwrap();
+    assert!(s.claim(t).unwrap().is_none());
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM queue_recipients WHERE state IN ('pending','deferred')"
+        ),
+        0
+    );
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM local_notices WHERE delivered_at IS NULL"
+        ),
+        0
+    );
+    assert_eq!(
+        number(
+            &s.db,
+            "SELECT count(*) FROM submissions WHERE completed_at IS NULL OR message_id IS NOT NULL"
+        ),
+        0
+    );
+    assert_eq!(number(&s.db, "SELECT count(*) FROM messages"), 0);
+}
+
+#[test]
 fn queue_restore_holds_unfinished_jobs() {
     let (dir, mut s) = setup();
     enable_relay(&mut s);

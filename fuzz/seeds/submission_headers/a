@@ -1,0 +1,7 @@
+From: a@one.test
+To: x@elsewhere.test
+Subject: hi
+ folded
+Bcc: z@y.test
+
+body

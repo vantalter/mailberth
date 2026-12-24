@@ -8,6 +8,9 @@ pub use error::{Error, Result};
 mod imap;
 mod relay;
 mod smtp;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub use smtp::fuzzing;
 mod telemetry;
 
 #[cfg(test)]

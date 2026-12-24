@@ -77,6 +77,7 @@ disposable databases, synthetic `.test` addresses and isolated fake peers.
 | `cargo test --locked -- --include-ignored` | Full suite on hosts that allow loopback TCP and filesystem Unix socket binds |
 | `scripts/baseline.sh` | SQLite, TLS and password hashing benchmarks |
 | `scripts/m5-checks.sh` | Release-mode load, parser mutation, restore and process-kill tests |
+| `cd fuzz && cargo fuzz run -O smtp_command corpus/smtp_command seeds/smtp_command` | Coverage-guided fuzzing of client input. Needs nightly and `cargo-fuzz`. Targets: `smtp_command`, `auth_plain`, `submission_headers`, `author` |
 
 ## Operations and release status
 

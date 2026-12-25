@@ -7,16 +7,21 @@ host. It runs as a single binary, `minimaild`, and stores mailboxes and
 the outbound queue in SQLite. Local mail stays on the host. External
 delivery goes through a configured SMTP relay.
 
+It never delivers directly to recipients' MX servers. There is no spam or
+virus filtering, no high availability and no end-to-end encryption.
+
 **Preview · 0.1.0-dev** <!-- x-release-please-version -->
 Use synthetic mail in an isolated lab. Keep this build off the public internet.
-Native Linux validation, client interoperability, the dependency audit and
-a one-domain pilot remain open [release gates](docs/release-gates.md).
+Native Linux validation, client interoperability, an external security
+review and a one-domain pilot remain open [release gates](docs/release-gates.md).
 
 ## Homebrew
 
 The [Mailberth CLI formula](Formula/mailberth-cli.rb) builds the preview
-from a pinned Git commit. It installs the `mailberth` command and a private
-administration configuration with all mail listeners disabled.
+from a pinned Git commit, to try Mailberth and administer it from macOS or
+Linux. It installs `minimaild` under the name `mailberth`, with a private
+configuration that has all mail listeners disabled. Production hosting
+targets Linux with systemd.
 
 ```sh
 brew tap vantalter/mailberth https://github.com/vantalter/mailberth.git
@@ -25,7 +30,8 @@ mailberth init
 mailberth doctor
 ```
 
-Run `init` once per database, as your regular user. The Homebrew build
+Run `init` once per database, as the user that will run the service.
+For a Homebrew install that is your regular user. The Homebrew build
 reads `$(brew --prefix)/etc/mailberth/config.toml` and keeps its data
 in `$(brew --prefix)/var/mailberth`. Run `mailberth serve` in the
 foreground or use [Homebrew services](docs/operations.md#homebrew-service).
@@ -52,8 +58,9 @@ target/debug/minimaild --config "$work/config.toml" doctor
 This creates `$work/data/mail.sqlite3` and checks it without starting the
 daemon or contacting a relay. Run `init` only once per database. To try
 account creation and backups, keep the same shell open and follow
-[local administration](docs/operations.md#local-administration). The CLI
-uses a private Unix socket and must run as the daemon user.
+[local administration](docs/operations.md#local-administration).
+Administration commands such as `domain`, `user` and `queue` talk to the
+running daemon over a private Unix socket, so run them as the daemon's user.
 
 ## Try the mail protocols
 
@@ -77,7 +84,18 @@ disposable databases, synthetic `.test` addresses and isolated fake peers.
 | `cargo test --locked -- --include-ignored` | Full suite on hosts that allow loopback TCP and filesystem Unix socket binds |
 | `scripts/baseline.sh` | SQLite, TLS and password hashing benchmarks |
 | `scripts/m5-checks.sh` | Release-mode load, parser mutation, restore and process-kill tests |
-| `cd fuzz && cargo fuzz run -O smtp_command corpus/smtp_command seeds/smtp_command` | Coverage-guided fuzzing of client input. Needs nightly and `cargo-fuzz`. Targets: `smtp_command`, `auth_plain`, `submission_headers`, `author` |
+
+Coverage-guided fuzzing of client input needs a nightly toolchain and
+`cargo-fuzz`. The targets are `smtp_command`, `auth_plain`,
+`submission_headers` and `author`. Each starts from the synthetic inputs
+in `fuzz/seeds`:
+
+```sh
+cd fuzz
+t=smtp_command
+mkdir -p "corpus/$t"
+cargo fuzz run -O "$t" "corpus/$t" "seeds/$t" -- -max_total_time=120
+```
 
 ## Operations and release status
 

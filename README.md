@@ -10,7 +10,7 @@ delivery goes through a configured SMTP relay.
 It never delivers directly to recipients' MX servers. There is no spam or
 virus filtering, no high availability and no end-to-end encryption.
 
-**Preview · 0.1.0-dev** <!-- x-release-please-version -->
+**Preview · 0.1.0-alpha.1** <!-- x-release-please-version -->
 Use synthetic mail in an isolated lab. Keep this build off the public internet.
 Native Linux validation, client interoperability, an external security
 review and a one-domain pilot remain open [release gates](docs/release-gates.md).

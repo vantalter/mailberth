@@ -77,7 +77,7 @@ unsigned. Extract into an empty directory as a regular user.
 
 ```sh
 cd local/dist
-base="minimaild-0.1.0-dev-$target" # x-release-please-version
+base="minimaild-0.1.0-alpha.1-$target" # x-release-please-version
 sha256sum -c "$base.sha256" &&
 stage=$(mktemp -d) &&
 tar -xzf "$base.tar.gz" -C "$stage" &&
